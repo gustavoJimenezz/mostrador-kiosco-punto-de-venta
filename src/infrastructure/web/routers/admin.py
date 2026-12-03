@@ -24,7 +24,7 @@ from uuid import UUID
 
 from src.domain.models.product import Product
 from src.domain.models.category import Category
-from src.infrastructure.persistence.sqlite_product_repository import SqliteProductRepository
+from src.infrastructure.persistence.mariadb_product_repository import MariadbProductRepository
 from src.infrastructure.persistence.mariadb_category_repository import MariaDbCategoryRepository
 from src.infrastructure.persistence.mariadb_sale_repository import MariadbSaleRepository
 from src.infrastructure.persistence.mariadb_user_repository import MariadbUserRepository
@@ -142,7 +142,7 @@ def _product_to_response(p: Product) -> ProductResponse:
 
 @router.get("/products", response_model=list[ProductResponse])
 def list_products(
-    product_repo: SqliteProductRepository = Depends(get_product_repo),
+    product_repo: MariadbProductRepository = Depends(get_product_repo),
     _auth: dict = Depends(require_auth),
 ):
     """Lista todos los productos del catálogo ordenados por nombre."""
@@ -153,7 +153,7 @@ def list_products(
 def create_product(
     body: ProductCreateRequest,
     session: Session = Depends(get_session),
-    product_repo: SqliteProductRepository = Depends(get_product_repo),
+    product_repo: MariadbProductRepository = Depends(get_product_repo),
     _auth: dict = Depends(require_admin),
 ):
     """Crea un nuevo producto en el catálogo."""
@@ -186,7 +186,7 @@ def update_product(
     product_id: int,
     body: ProductUpdateRequest,
     session: Session = Depends(get_session),
-    product_repo: SqliteProductRepository = Depends(get_product_repo),
+    product_repo: MariadbProductRepository = Depends(get_product_repo),
     _auth: dict = Depends(require_admin),
 ):
     """Actualiza campos de un producto existente."""
@@ -228,7 +228,7 @@ def update_product(
 def delete_product(
     product_id: int,
     session: Session = Depends(get_session),
-    product_repo: SqliteProductRepository = Depends(get_product_repo),
+    product_repo: MariadbProductRepository = Depends(get_product_repo),
     _auth: dict = Depends(require_admin),
 ):
     """Elimina un producto del catálogo."""

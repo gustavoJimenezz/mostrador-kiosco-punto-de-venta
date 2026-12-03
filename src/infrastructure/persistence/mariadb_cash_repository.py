@@ -47,18 +47,27 @@ class MariadbCashRepository:
     # CashCloseRepository
     # ------------------------------------------------------------------
 
-    def get_open(self) -> Optional[CashClose]:
+    def get_open(self, lock: bool = False) -> Optional[CashClose]:
         """Retorna el arqueo abierto actualmente (``closed_at IS NULL``).
+
+        Args:
+            lock: Si True, emite ``SELECT ... FOR UPDATE``: la fila queda
+                bloqueada hasta el commit/rollback de la sesión. Una
+                transacción concurrente que pida el mismo bloqueo espera y,
+                al continuar, relee el estado confirmado (si la caja se cerró,
+                ya no la encuentra).
 
         Returns:
             CashClose con ``closed_at=None``, o None si no existe ninguno.
         """
-        return (
+        query = (
             self._session.query(CashClose)
             .filter(CashClose.closed_at == None)  # noqa: E711
             .order_by(CashClose.opened_at.desc())
-            .first()
         )
+        if lock:
+            query = query.with_for_update()
+        return query.first()
 
     def save(self, cash_close: CashClose) -> CashClose:
         """Persiste (INSERT o UPDATE) el arqueo de caja.

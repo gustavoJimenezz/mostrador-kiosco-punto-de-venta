@@ -24,10 +24,16 @@ class CashCloseRepository(Protocol):
         True
     """
 
-    def get_open(self) -> Optional[CashClose]:
+    def get_open(self, lock: bool = False) -> Optional[CashClose]:
         """Retorna el arqueo abierto actualmente, o None si no hay ninguno.
 
         Solo puede haber un arqueo abierto al mismo tiempo.
+
+        Args:
+            lock: Si True, reserva el arqueo hasta el fin de la transacción
+                en curso, de modo que una venta y un cierre concurrentes se
+                serialicen (una venta nunca queda asociada a una caja que se
+                cerró mientras se procesaba).
 
         Returns:
             CashClose con ``closed_at=None``, o None si no existe.

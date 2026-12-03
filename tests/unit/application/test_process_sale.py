@@ -4,19 +4,24 @@ Verifica las reglas de negocio: validación de carrito vacío, stock
 insuficiente, construcción correcta de SaleItems con price_at_sale
 inmutable, y delegación atómica al SaleRepository.
 
-No requiere base de datos. Usa InMemorySaleRepository y
-InMemoryProductRepository.
+No requiere base de datos. Usa InMemorySaleRepository,
+InMemoryProductRepository e InMemoryCashCloseRepository.
 """
 
 from __future__ import annotations
 
+from datetime import datetime
 from decimal import Decimal
 
 import pytest
 
-from src.application.use_cases.process_sale import ProcessSale
+from src.application.use_cases.process_sale import NoOpenCashCloseError, ProcessSale
+from src.domain.models.cash_close import CashClose
 from src.domain.models.product import Product
 from src.domain.models.sale import PaymentMethod, Sale
+from tests.unit.domain.mocks.in_memory_cash_repository import (
+    InMemoryCashCloseRepository,
+)
 from tests.unit.domain.mocks.in_memory_product_repository import (
     InMemoryProductRepository,
 )
@@ -64,11 +69,20 @@ def product_repo() -> InMemoryProductRepository:
 
 
 @pytest.fixture
+def cash_repo() -> InMemoryCashCloseRepository:
+    """Repositorio de caja con un arqueo abierto (id=1)."""
+    repo = InMemoryCashCloseRepository()
+    repo.save(CashClose(opened_at=datetime(2026, 12, 2, 8, 0), opening_amount=Decimal("1000.00")))
+    return repo
+
+
+@pytest.fixture
 def use_case(
     sale_repo: InMemorySaleRepository,
     product_repo: InMemoryProductRepository,
+    cash_repo: InMemoryCashCloseRepository,
 ) -> ProcessSale:
-    return ProcessSale(sale_repo=sale_repo, product_repo=product_repo)
+    return ProcessSale(sale_repo=sale_repo, product_repo=product_repo, cash_repo=cash_repo)
 
 
 @pytest.fixture
@@ -240,22 +254,17 @@ class TestProcessSaleExecution:
             use_case.execute(cart, PaymentMethod.CASH)
 
 
-class TestProcessSaleCashCloseId:
-    def test_cash_close_id_none_by_default(
-        self, use_case: ProcessSale, product: Product
+class TestProcessSaleCashClose:
+    def test_sale_is_linked_to_open_cash_close(
+        self,
+        use_case: ProcessSale,
+        cash_repo: InMemoryCashCloseRepository,
+        product: Product,
     ) -> None:
-        """Sin pasar cash_close_id, la venta queda con None."""
+        """La venta queda vinculada al arqueo abierto que resuelve el servidor."""
         cart = {product.id: (product, 1)}
         sale = use_case.execute(cart, PaymentMethod.CASH)
-        assert sale.cash_close_id is None
-
-    def test_cash_close_id_is_set_on_sale(
-        self, use_case: ProcessSale, product: Product
-    ) -> None:
-        """Cuando se provee cash_close_id, la venta lo hereda."""
-        cart = {product.id: (product, 1)}
-        sale = use_case.execute(cart, PaymentMethod.CASH, cash_close_id=42)
-        assert sale.cash_close_id == 42
+        assert sale.cash_close_id == cash_repo.get_open().id
 
     def test_cash_close_id_persisted_in_repository(
         self,
@@ -265,5 +274,53 @@ class TestProcessSaleCashCloseId:
     ) -> None:
         """El ID del arqueo se guarda en el repositorio vía el objeto Sale."""
         cart = {product.id: (product, 1)}
-        use_case.execute(cart, PaymentMethod.CASH, cash_close_id=7)
-        assert sale_repo.saved[0].cash_close_id == 7
+        use_case.execute(cart, PaymentMethod.CASH)
+        assert sale_repo.saved[0].cash_close_id == 1
+
+    def test_open_cash_close_is_requested_with_lock(
+        self,
+        use_case: ProcessSale,
+        cash_repo: InMemoryCashCloseRepository,
+        product: Product,
+    ) -> None:
+        """El arqueo se pide bloqueado para serializar venta y cierre."""
+        cash_repo.lock_requests.clear()
+        use_case.execute({product.id: (product, 1)}, PaymentMethod.CASH)
+        assert cash_repo.lock_requests == [True]
+
+    def test_no_open_cash_close_raises(
+        self,
+        sale_repo: InMemorySaleRepository,
+        product_repo: InMemoryProductRepository,
+        product: Product,
+    ) -> None:
+        """Sin arqueo abierto la venta se rechaza."""
+        uc = ProcessSale(sale_repo, product_repo, InMemoryCashCloseRepository())
+        with pytest.raises(NoOpenCashCloseError, match="No hay una caja abierta"):
+            uc.execute({product.id: (product, 1)}, PaymentMethod.CASH)
+
+    def test_no_open_cash_close_does_not_persist_sale(
+        self,
+        sale_repo: InMemorySaleRepository,
+        product_repo: InMemoryProductRepository,
+        product: Product,
+    ) -> None:
+        """Sin arqueo abierto no se persiste nada."""
+        uc = ProcessSale(sale_repo, product_repo, InMemoryCashCloseRepository())
+        with pytest.raises(NoOpenCashCloseError):
+            uc.execute({product.id: (product, 1)}, PaymentMethod.CASH)
+        assert sale_repo.saved == []
+
+    def test_closed_cash_close_is_not_used(
+        self,
+        sale_repo: InMemorySaleRepository,
+        product_repo: InMemoryProductRepository,
+        product: Product,
+    ) -> None:
+        """Un arqueo ya cerrado no habilita ventas."""
+        repo = InMemoryCashCloseRepository()
+        cc = repo.save(CashClose(opened_at=datetime(2026, 12, 2, 8, 0), opening_amount=Decimal("0")))
+        cc.close(closed_at=datetime(2026, 12, 2, 20, 0), closing_amount=Decimal("0"))
+        uc = ProcessSale(sale_repo, product_repo, repo)
+        with pytest.raises(NoOpenCashCloseError):
+            uc.execute({product.id: (product, 1)}, PaymentMethod.CASH)

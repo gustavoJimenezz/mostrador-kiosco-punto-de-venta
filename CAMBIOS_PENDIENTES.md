@@ -10,21 +10,21 @@
 En arquitectura hexagonal, los adaptadores de entrada (routers FastAPI) deben depender
 de los **puertos** (`src/domain/ports/`), no de las implementaciones concretas.
 `src/infrastructure/web/dependencies.py` debe ser el **único** lugar que nombra clases
-concretas (`SqliteProductRepository`, `MariadbSaleRepository`, etc.).
+concretas (`MariadbProductRepository`, `MariadbSaleRepository`, etc.).
 
-Durante la migración desktop → web se introdujo `SqliteProductRepository` por urgencia
-y los routers quedaron tipados con las clases concretas.
+Durante la migración desktop → web los routers quedaron tipados con las clases concretas
+(en su momento `SqliteProductRepository`, hoy `MariadbProductRepository`).
 
 ### Problema actual
 
-Cambiar una implementación (ej. volver de SQLite a MariaDB para productos) obliga a
+Cambiar una implementación (ej. reemplazar el repositorio de productos) obliga a
 modificar `dependencies.py` **y además** los imports y anotaciones de cada router.
 
 | Archivo | Clases concretas referenciadas |
 |---|---|
 | `src/infrastructure/web/dependencies.py:15-27, 98-120` | Todas (imports + tipos de retorno) |
-| `src/infrastructure/web/routers/pos.py:24-25, 82, 116, 143, 172-173, 237` | `SqliteProductRepository`, `MariadbSaleRepository` |
-| `src/infrastructure/web/routers/admin.py:27-30, 145-337` | `SqliteProductRepository`, `MariaDbCategoryRepository`, `MariadbSaleRepository`, `MariadbUserRepository` |
+| `src/infrastructure/web/routers/pos.py:24-25, 82, 116, 143, 172-173, 237` | `MariadbProductRepository`, `MariadbSaleRepository` |
+| `src/infrastructure/web/routers/admin.py:27-30, 145-337` | `MariadbProductRepository`, `MariaDbCategoryRepository`, `MariadbSaleRepository`, `MariadbUserRepository` |
 | `src/infrastructure/web/routers/cash.py:26, 78-357` | `MariadbCashRepository` |
 | `src/infrastructure/web/routers/auth.py:21, 44, 60, 99` | `MariadbUserRepository` |
 | `src/infrastructure/web/routers/import_.py:25, 126` | `MariaDbCategoryRepository` |
@@ -38,7 +38,7 @@ modificar `dependencies.py` **y además** los imports y anotaciones de cada rout
    from src.domain.ports.product_repository import ProductRepository
 
    def get_product_repo(session: Session = Depends(get_session)) -> ProductRepository:
-       return SqliteProductRepository(session)   # única línea a cambiar para MariaDB
+       return MariadbProductRepository(session)  # única línea a cambiar si se reemplaza el adaptador
    ```
 
 2. En cada router: eliminar los imports de `src.infrastructure.persistence.*` y tipar

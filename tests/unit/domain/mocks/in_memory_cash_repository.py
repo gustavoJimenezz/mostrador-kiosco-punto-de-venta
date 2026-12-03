@@ -32,9 +32,16 @@ class InMemoryCashCloseRepository:
         self._closes: list[CashClose] = []
         self._next_id: int = 1
         self.fail_with: Exception | None = None
+        self.lock_requests: list[bool] = []
 
-    def get_open(self) -> Optional[CashClose]:
-        """Retorna el primer arqueo con ``closed_at=None``."""
+    def get_open(self, lock: bool = False) -> Optional[CashClose]:
+        """Retorna el primer arqueo con ``closed_at=None``.
+
+        Args:
+            lock: Se registra en ``lock_requests`` para verificar en los
+                tests que el llamador pidió el bloqueo; no tiene otro efecto.
+        """
+        self.lock_requests.append(lock)
         for cc in self._closes:
             if cc.closed_at is None:
                 return cc

@@ -12,7 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Sistema POS (Point-of-Sale) para kioscos en Argentina. Diseñado para operación offline-first, soporte multi-terminal y seguimiento de historial de precios ante inflación. El proyecto está en fase de desarrollo inicial (solo documentación en el primer commit; el código fuente aún no existe).
+Sistema POS (Point-of-Sale) para kioscos en Argentina. Aplicación web (FastAPI + React) desplegada en un servidor central con MariaDB como única base de datos, soporte multi-terminal y seguimiento de historial de precios ante inflación. El proyecto está en fase de desarrollo inicial (solo documentación en el primer commit; el código fuente aún no existe).
 
 ## Stack Tecnológico
 
@@ -54,7 +54,7 @@ alembic/              # Migraciones de DB
 - **Aritmética monetaria:** Usar siempre `decimal.Decimal` con `ROUND_HALF_UP`. Nunca `float` para precios o costos en ARS.
 - **Precio histórico inmutable:** `sale_items.price_at_sale` guarda el precio en el momento de venta. Nunca recalcular retroactivamente.
 - **Atomicidad en ventas:** El cierre de una venta (descuento de stock + registro de venta + movimiento de caja) debe ejecutarse en una sola transacción de DB. O todo, o nada.
-- **Offline-first:** La app debe iniciar sin conexión a internet. Chequeos de licencias/actualizaciones deben ser asincrónicos.
+- **Servidor central:** MariaDB es la única base de datos (sin SQLite ni sincronización local). `DATABASE_URL` es obligatoria y debe ser `mysql+pymysql://`; la app no arranca sin ella. Las cajas son navegadores; sin conexión al servidor no operan.
 - **UI no bloqueante:** Usar `QThread`/Worker para consultas a la DB. Si el hilo principal se bloquea, el lector de barras puede perder caracteres.
 
 ## Reglas de Desarrollo
@@ -79,6 +79,8 @@ alembic/              # Migraciones de DB
 - Configurar `Qt.HighDpiScaleFactorRoundingPolicy` para soporte multi-resolución en Windows.
 
 ### Base de Datos
+- Migraciones Alembic solo para MariaDB (no agregar ramas por dialecto).
+- Las migraciones se aplican con `poetry run alembic upgrade head` antes de iniciar el servidor; la app solo verifica que el esquema esté al día y no arranca si no lo está.
 - Índice en `products.barcode` (búsqueda por EAN-13).
 - FullText Index en `products.name` (búsqueda fuzzy por nombre).
 - Meta de performance: búsqueda por nombre < 50ms con 5,000 registros.

@@ -3,7 +3,7 @@
 Endpoints:
     GET  /api/cash/state                — estado del arqueo actualmente abierto
     POST /api/cash/open                 — abre un nuevo arqueo (o retorna el existente)
-    POST /api/cash/close                — cierra el arqueo activo + dispara sync EOD
+    POST /api/cash/close                — cierra el arqueo activo
     POST /api/cash/movements            — registra un movimiento manual (ingreso/egreso)
     GET  /api/cash/history              — historial de cierres por rango de fechas
     GET  /api/cash/movements/{id}       — movimientos de un cierre específico
@@ -196,7 +196,7 @@ def close_cash(
     cash_repo: MariadbCashRepository = Depends(get_cash_repo),
     auth: dict = Depends(require_auth),
 ):
-    """Cierra el arqueo de caja activo y dispara la sincronización EOD.
+    """Cierra el arqueo de caja activo.
 
     Calcula automáticamente la ganancia bruta estimada del período antes
     de persistir el cierre, sin depender de que el frontend la envíe.
@@ -210,8 +210,9 @@ def close_cash(
         )
 
     try:
-        # Obtener el arqueo abierto para calcular ganancia antes de cerrarlo
-        cash_close = cash_repo.get_open()
+        # Obtener y bloquear el arqueo abierto: las ventas en curso terminan
+        # antes y quedan incluidas en la ganancia; las posteriores se rechazan.
+        cash_close = cash_repo.get_open(lock=True)
         if cash_close is None:
             raise ValueError("No hay ningún arqueo de caja abierto para cerrar.")
 
@@ -224,9 +225,6 @@ def close_cash(
     except ValueError as exc:
         session.rollback()
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
-    # Disparar sync EOD en background (no bloquea la respuesta)
-    _trigger_eod_sync_if_configured(closed.id)
 
     margin = profit_data["margin_percent"]
     return {
@@ -369,29 +367,3 @@ def list_movements_for_close(
         }
         for m in movements
     ]
-
-
-def _trigger_eod_sync_if_configured(cash_close_id: int) -> None:
-    """Dispara la sincronización EOD si REMOTE_DATABASE_URL está configurada.
-
-    Se ejecuta en un thread background para no bloquear la respuesta HTTP.
-    Los errores de conexión al remoto se loguean pero no propagan al cliente.
-    """
-    import os
-    import logging
-    import threading
-
-    remote_url = os.environ.get("REMOTE_DATABASE_URL")
-    if not remote_url:
-        return
-
-    def _run() -> None:
-        try:
-            from src.infrastructure.sync.eod_sync import EodSync
-            EodSync(remote_url=remote_url).sync(cash_close_id)
-        except Exception:
-            logging.getLogger(__name__).exception(
-                "Sync EOD falló para cash_close_id=%s", cash_close_id
-            )
-
-    threading.Thread(target=_run, daemon=True).start()

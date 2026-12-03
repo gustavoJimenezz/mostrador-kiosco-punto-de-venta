@@ -275,7 +275,7 @@ export default function App() {
 
       {/* Área de contenido */}
       <div style={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
-        {activeTab === 'pos'        && <POS cashCloseId={cashState.id} />}
+        {activeTab === 'pos'        && <POS />}
         {activeTab === 'cash'       && <CashView />}
         {activeTab === 'calendar'   && <CalendarView />}
         {activeTab === 'cash_close' && (

@@ -118,36 +118,6 @@ La función get_session() obtiene session_factory de request.app.state, que es e
 La carpeta routers/ contiene los endpoints HTTP de la API. Cada archivo agrupa endpoints relacionados por dominio funcional: autenticación, operaciones de punto de venta, administración de productos, caja, etc.
 
 
-#### sync/eod_sync.py
-INSTRUCCIÓN 
-Configuración de sincronización EOD con MariaDB como base local
-El módulo eod_sync.py está diseñado para trabajar con dos bases de datos: una local y una remota. Por defecto, la base local está configurada para SQLite. Si se desea utilizar MariaDB como base de datos local (en lugar de SQLite), es necesario modificar la URL de conexión local.
-
-Consideraciones para el cambio:
-
-La URL local se puede modificar pasando el parámetro local_url al instanciar EodSync, o mediante la variable de entorno DATABASE_URL
-
-El formato de la URL para MariaDB debe ser: mysql+pymysql://usuario:contraseña@host:puerto/nombre_base_datos
-
-Las consultas SQL utilizadas en el módulo son compatibles con ambos motores (SQLite y MariaDB), por lo que no requieren modificaciones
-
-La tabla sync_log se crea automáticamente con SQL estándar, funcionando en ambos motores
-
-Recomendaciones para pruebas:
-
-Verificar que el driver pymysql esté instalado en el entorno (dependencia de SQLAlchemy para MariaDB)
-
-Confirmar que la base de datos MariaDB local esté accesible y tenga las tablas sales y sale_items con la estructura esperada
-
-Probar la sincronización con diferentes volúmenes de datos para validar el rendimiento de la inserción remota
-
-Simular fallos de conectividad para verificar que el sistema maneja correctamente las excepciones y registra el estado en sync_log
-
-Verificar la idempotencia ejecutando la sincronización múltiples veces con el mismo cash_close_id para confirmar que no se duplican registros
-
-Advertencia: Al cambiar la base de datos local de SQLite a MariaDB, se debe asegurar que el resto de la aplicación (repositorios, migraciones, configuraciones de conexión) también apunten a la misma base de datos, manteniendo la consistencia en toda la infraestructura.
-
-
 #### BulkPriceImporter
 Este módulo implementa un adaptador de importación masiva que permite cargar listas de precios de proveedores desde archivos CSV o Excel (XLSX/XLS) y convertirlos en DTOs válidos para el caso de uso update_bulk_prices.
 
@@ -246,7 +216,7 @@ execute(cart, payment_method)
  ├─ 4. Crear entidad            → Sale(items, payment_method)
  │                                 └─ Sale valida "al menos un ítem" (dominio)
  └─ 5. Persistir vía puerto     → self._sale_repo.save(sale)
-                                   └─ no sabe si es MariaDB o SQLite
+                                   └─ no sabe qué motor hay detrás (MariaDB en producción, memoria en tests)
 ```
 
 El caso de uso **no calcula precios ni redondea**: le pide `current_price` a `Product`, que usa `Price`. Tampoco sabe cómo se hace la transacción atómica: delega en `SaleRepository.save`, y la infraestructura se encarga.
@@ -310,7 +280,7 @@ Solicita al ProductRepository que busque el producto
 
 Si existe, lo devuelve; si no, lanza excepción
 
-Nota: El caso de uso no sabe si el repositorio usa MariaDB, SQLite o un archivo JSON
+Nota: El caso de uso no sabe si el repositorio usa MariaDB, un repositorio en memoria o un archivo JSON
 
 Puerto de salida (Domain/ports):
 

@@ -1,7 +1,7 @@
 """FastAPI application factory para el POS web (v2.0).
 
 Crea y configura la aplicación FastAPI con:
-- Lifespan: configure_mappings, engine SQLite, alembic migrate
+- Lifespan: configure_mappings, engine MariaDB, verificación de esquema
 - SessionMiddleware para autenticación por cookie
 - CORS para desarrollo con Vite (:5173)
 - Todos los routers registrados bajo /api/
@@ -16,6 +16,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
+from sqlalchemy import Engine
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
@@ -23,59 +24,92 @@ from starlette.middleware.sessions import SessionMiddleware
 from src.infrastructure.persistence.database import (
     create_mariadb_engine,
     create_session_factory,
-    create_sqlite_engine,
 )
 from src.infrastructure.persistence.mappings import configure_mappings
+from src.infrastructure.web.logging_config import setup_logging
 from src.infrastructure.web.routers import admin, auth, cash, import_, pos
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_SQLITE_PATH = Path.home() / ".local" / "share" / "kiosco-pos" / "pos.db"
+_ALEMBIC_INI = Path(__file__).resolve().parents[3] / "alembic.ini"
 
 
-def _run_alembic_migrations(database_url: str) -> None:
-    """Ejecuta ``alembic upgrade head`` programáticamente al arrancar."""
-    from alembic import command
+def _get_database_url() -> str:
+    """Lee ``DATABASE_URL`` del entorno y valida que apunte a MariaDB.
+
+    Returns:
+        URL de conexión SQLAlchemy (``mysql+pymysql://...``).
+
+    Raises:
+        RuntimeError: Si la variable no está definida o no usa el dialecto
+            MySQL/MariaDB. La app no arranca sin una base central válida.
+    """
+    database_url = os.environ.get("DATABASE_URL", "").strip()
+    if not database_url:
+        raise RuntimeError(
+            "DATABASE_URL no está definida. Formato esperado: "
+            "mysql+pymysql://user:password@host:3306/kiosco_pos"
+        )
+    if not database_url.startswith(("mysql+pymysql://", "mariadb+pymysql://")):
+        raise RuntimeError(
+            "DATABASE_URL debe apuntar a MariaDB (mysql+pymysql:// o mariadb+pymysql://)."
+        )
+    return database_url
+
+
+def _verify_schema_is_current(engine: Engine) -> None:
+    """Verifica que la base de datos esté en la última revisión de Alembic.
+
+    Las migraciones no se aplican al arrancar: con varios workers de uvicorn
+    cada proceso las ejecutaría en paralelo. Deben correrse una sola vez antes
+    de levantar el servidor con ``poetry run alembic upgrade head``.
+
+    Args:
+        engine: Engine conectado a la base MariaDB.
+
+    Raises:
+        RuntimeError: Si la revisión de la base no coincide con el head del
+            repositorio de migraciones (migraciones pendientes o base sin
+            inicializar).
+    """
     from alembic.config import Config
+    from alembic.runtime.migration import MigrationContext
+    from alembic.script import ScriptDirectory
 
-    alembic_cfg = Config("alembic.ini")
-    alembic_cfg.set_main_option("sqlalchemy.url", database_url)
-    command.upgrade(alembic_cfg, "head")
-    logger.info("Migraciones Alembic aplicadas correctamente.")
+    expected = set(ScriptDirectory.from_config(Config(str(_ALEMBIC_INI))).get_heads())
+    with engine.connect() as connection:
+        current = set(MigrationContext.configure(connection).get_current_heads())
+
+    if current != expected:
+        raise RuntimeError(
+            f"Esquema de base de datos desactualizado (actual: {sorted(current) or 'vacío'}, "
+            f"esperado: {sorted(expected)}). Ejecutá `poetry run alembic upgrade head` "
+            "antes de iniciar el servidor."
+        )
+    logger.info("Esquema de base de datos al día (revisión %s).", ", ".join(sorted(current)))
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifespan handler: inicializa la DB al arrancar, limpia al apagar."""
-    database_url = os.environ.get(
-        "DATABASE_URL",
-        f"sqlite:///{_DEFAULT_SQLITE_PATH}",
-    )
+    database_url = _get_database_url()
+    engine = create_mariadb_engine(database_url)
+    logger.info("Conectando a MariaDB: %s", engine.url.render_as_string(hide_password=True))
 
-    logger.info("DATABASE_URL: %s", database_url)
-
-    # Asegurar que el directorio de la DB existe (solo para SQLite)
-    if database_url.startswith("sqlite:///"):
-        db_path = Path(database_url.replace("sqlite:///", ""))
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        engine = create_sqlite_engine(db_path)
-    else:
-        engine = create_mariadb_engine(database_url)
-
-    # Aplicar migraciones antes de aceptar requests
+    # Las migraciones se aplican fuera del arranque; aquí solo se verifica.
     try:
-        _run_alembic_migrations(database_url)
+        _verify_schema_is_current(engine)
     except Exception:
-        logger.exception("Error al ejecutar migraciones Alembic. Continuando de todos modos.")
+        engine.dispose()
+        raise
 
     configure_mappings()
     session_factory = create_session_factory(engine)
 
     app.state.engine = engine
     app.state.session_factory = session_factory
-    app.state.database_url = database_url
 
-    logger.info("POS Web listo en http://localhost:8000")
+    logger.info("POS Web listo (PID %d).", os.getpid())
     yield
 
     # Shutdown: cerrar el engine limpiamente
@@ -89,6 +123,8 @@ def create_app() -> FastAPI:
     Returns:
         FastAPI app lista para ser ejecutada por uvicorn.
     """
+    setup_logging()
+
     app = FastAPI(
         title="Kiosco POS",
         version="2.0.0",

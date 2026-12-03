@@ -19,10 +19,11 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from src.application.use_cases.get_product_by_code import GetProductByCode
-from src.application.use_cases.process_sale import ProcessSale
+from src.application.use_cases.process_sale import NoOpenCashCloseError, ProcessSale
 from src.domain.models.sale import PaymentMethod
+from src.infrastructure.persistence.mariadb_cash_repository import MariadbCashRepository
 from src.infrastructure.persistence.mariadb_sale_repository import MariadbSaleRepository
-from src.infrastructure.persistence.sqlite_product_repository import SqliteProductRepository
+from src.infrastructure.persistence.mariadb_product_repository import MariadbProductRepository
 from src.infrastructure.web.dependencies import (
     get_cash_repo,
     get_product_repo,
@@ -55,7 +56,7 @@ class SaleItemRequest(BaseModel):
 class SaleRequest(BaseModel):
     items: list[SaleItemRequest]
     payment_method: str   # "EFECTIVO" | "DEBITO" | "TRANSFERENCIA"
-    cash_close_id: Optional[int] = None
+    # El arqueo de caja no se recibe del cliente: lo asigna el servidor.
 
 
 class SaleItemResponse(BaseModel):
@@ -79,7 +80,7 @@ class SaleResponse(BaseModel):
 @router.get("/products/barcode/{barcode}", response_model=ProductResponse)
 def get_by_barcode(
     barcode: str,
-    product_repo: SqliteProductRepository = Depends(get_product_repo),
+    product_repo: MariadbProductRepository = Depends(get_product_repo),
     _auth: dict = Depends(require_auth),
 ):
     """Busca un producto por código de barras (EAN-13).
@@ -113,10 +114,10 @@ def get_by_barcode(
 @router.get("/products/search", response_model=list[ProductResponse])
 def search_products(
     q: str = Query(..., min_length=1, description="Texto a buscar en el nombre"),
-    product_repo: SqliteProductRepository = Depends(get_product_repo),
+    product_repo: MariadbProductRepository = Depends(get_product_repo),
     _auth: dict = Depends(require_auth),
 ):
-    """Busca productos por nombre (ILIKE en SQLite, FullText en MariaDB).
+    """Busca productos por nombre (FullText en MariaDB, con fallback ILIKE).
 
     Equivalente al ``SearchByNameWorker`` de la UI Qt anterior.
 
@@ -140,7 +141,7 @@ def search_products(
 @router.get("/products/search-barcode", response_model=list[ProductResponse])
 def search_products_by_barcode(
     q: str = Query(..., min_length=1, description="Dígitos parciales del código de barras"),
-    product_repo: SqliteProductRepository = Depends(get_product_repo),
+    product_repo: MariadbProductRepository = Depends(get_product_repo),
     _auth: dict = Depends(require_auth),
 ):
     """Busca productos por coincidencia parcial de código de barras.
@@ -169,8 +170,9 @@ def search_products_by_barcode(
 def process_sale(
     body: SaleRequest,
     session: Session = Depends(get_session),
-    product_repo: SqliteProductRepository = Depends(get_product_repo),
+    product_repo: MariadbProductRepository = Depends(get_product_repo),
     sale_repo: MariadbSaleRepository = Depends(get_sale_repo),
+    cash_repo: MariadbCashRepository = Depends(get_cash_repo),
     _auth: dict = Depends(require_auth),
 ):
     """Procesa y persiste una venta de forma atómica.
@@ -182,9 +184,13 @@ def process_sale(
     La transacción es atómica: INSERT sale + INSERT sale_items + UPDATE stock
     ocurren en una sola operación. Si falla cualquier paso, se hace rollback.
 
+    La venta se vincula al arqueo de caja abierto, que el servidor obtiene y
+    bloquea dentro de la misma transacción. Sin caja abierta no hay venta.
+
     Raises:
         HTTPException 400: Carrito vacío, stock insuficiente o método de pago inválido.
         HTTPException 404: Algún product_id no existe en el catálogo.
+        HTTPException 409: No hay un arqueo de caja abierto.
     """
     # Validar método de pago
     try:
@@ -208,9 +214,12 @@ def process_sale(
         cart[item.product_id] = (product, item.qty)
 
     try:
-        use_case = ProcessSale(sale_repo, product_repo)
-        sale = use_case.execute(cart, payment_method, body.cash_close_id)
+        use_case = ProcessSale(sale_repo, product_repo, cash_repo)
+        sale = use_case.execute(cart, payment_method)
         session.commit()
+    except NoOpenCashCloseError as exc:
+        session.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except ValueError as exc:
         session.rollback()
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

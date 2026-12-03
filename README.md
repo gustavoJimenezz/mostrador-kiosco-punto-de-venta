@@ -54,6 +54,10 @@ docker compose up --build -d
 poetry run alembic upgrade head
 ```
 
+> El backend **no** aplica migraciones al arrancar: solo verifica que el esquema esté en la
+> última revisión y, si no lo está, se detiene pidiendo ejecutar `poetry run alembic upgrade head`.
+> Así se evita que varios workers (`POS_WORKERS`) migren en paralelo.
+
 ** Backend **
 ```bash
 poetry run python3 web_main.py

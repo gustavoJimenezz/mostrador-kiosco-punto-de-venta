@@ -26,10 +26,6 @@ function parseQtyPrefix(raw: string): { qty: number; term: string } | null {
   return qty > 0 ? { qty, term: match[2].trim() } : null
 }
 
-interface Props {
-  cashCloseId: number | null
-}
-
 interface Product {
   id: number; barcode: string; name: string; current_price: string; stock: number
 }
@@ -59,7 +55,7 @@ const METHOD_LABELS: Record<string, string> = {
   TRANSFERENCIA: 'Transf.',
 }
 
-export default function POS({ cashCloseId }: Props) {
+export default function POS() {
   const [input, setInput] = useState('')
   const [results, setResults] = useState<Product[]>([])
   const [highlighted, setHighlighted] = useState(-1)
@@ -228,7 +224,6 @@ export default function POS({ cashCloseId }: Props) {
       const sale = await api.post<SaleResponse>('/sales', {
         items: items.map((i) => ({ product_id: i.product_id, qty: i.qty })),
         payment_method: paymentMethod,
-        cash_close_id: cashCloseId,
       })
       const changeStr = changeCents !== undefined && changeCents > 0
         ? ` | Vuelto: $${formatCents(changeCents)}`

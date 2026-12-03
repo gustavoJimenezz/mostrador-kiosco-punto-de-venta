@@ -1,4 +1,17 @@
 Arquitectura y Estructura de Directorios
+
+Topología de despliegue (v2.0 — Web)
+El POS es una aplicación web que corre en un servidor central. Cada caja (PC del kiosco) es un navegador que se conecta a ese servidor; no se instala nada en las cajas.
+
+  [Caja 1: navegador] ─┐
+  [Caja 2: navegador] ─┼──► FastAPI (uvicorn, N workers) ──► MariaDB (única base de datos)
+  [Admin: navegador]  ─┘
+
+- Única base de datos: MariaDB. No hay base local en las cajas, ni SQLite, ni sincronización de fin de día: todas las cajas leen y escriben sobre la misma base en tiempo real.
+- La URL de conexión se define obligatoriamente en la variable de entorno DATABASE_URL (formato mysql+pymysql://user:pass@host:3306/kiosco_pos). Si falta o no apunta a MariaDB, la aplicación no arranca.
+- Dependencia de red: sin conexión al servidor la caja no puede operar. Mitigación recomendada: conexión de respaldo en el local (router con failover 4G). Un modo de contingencia offline (PWA) queda fuera del alcance actual.
+- Atomicidad: la venta (descuento de stock + registro de venta + movimiento de caja) se resuelve en una única transacción InnoDB en el servidor.
+- Desarrollo local: MariaDB vía docker-compose.yml.
 Utilizaremos Arquitectura Hexagonal (Ports & Adapters). El objetivo es que el "Cerebro" (Domain) esté protegido de los cambios externos (si mañana querés cambiar MariaDB por PostgreSQL o PySide6 por una Web App).
 
 Estructura de Carpetas (Project Layout)
@@ -12,11 +25,12 @@ kiosco_pos/
 │   ├── application/           # Casos de Uso (Orquestación)
 │   │   ├── use_cases/         # ProcessSale, UpdateBulkPrices
 │   ├── infrastructure/        # Adaptadores (Dependencias externas)
-│   │   ├── persistence/       # SQLAlchemy, MariaDB Mappings
-│   │   ├── ui/                # PySide6 Windows, Widgets, Presenters
-│   │   ├── hardware/          # PrinterAdapter, BarcodeAdapter
-│   └── main.py                # Punto de entrada (Composition Root)
-├── tests/                     # Unitarios en Linux, Integración en Windows
+│   │   ├── persistence/       # SQLAlchemy Core + MariaDB (mapeo imperativo)
+│   │   ├── web/               # FastAPI: app, dependencias, routers (/api)
+│   │   ├── importers/         # Importación masiva de listas de proveedores
+├── frontend/                  # SPA React (Vite) servida por FastAPI
+├── web_main.py                # Punto de entrada (uvicorn)
+├── tests/                     # Unitarios (repos en memoria) + integración contra MariaDB
 ├── alembic/                   # Migraciones de DB
 └── requirements.txt
 
@@ -32,7 +46,7 @@ Los Puertos (Ports): Son "enchufes" o interfaces. El Core dice: "Yo necesito gua
 
 Los Adaptadores (Adapters): Son los cables que conectan el mundo real a los puertos.
 
-Adaptador de Entrada: PySide6 captura el teclado y "empuja" datos al Core.
+Adaptador de Entrada: FastAPI recibe los requests del frontend React y "empuja" datos al Core.
 
 Adaptador de Salida: SQLAlchemy recibe la orden de guardar y la escribe en MariaDB.
 
@@ -152,20 +166,22 @@ PySide6 (Qt for Python): Es la versión oficial de Qt. A diferencia de Tkinter (
 Qt Designer: Permite prototipar las ventanas de forma visual, separando el diseño del comportamiento lógico.
 
 Persistencia y Datos (The Infrastructure)
-MariaDB (Community Server): A diferencia de SQLite, MariaDB es un servidor de base de datos real. Soporta transacciones pesadas y permite que, en el futuro, varias cajas (PCs) se conecten a una misma base de datos central en el local sin que el archivo se corrompa.
+MariaDB (Community Server): Es la única base de datos del sistema y corre en el servidor central junto a (o cerca de) la API. A diferencia de SQLite, es un servidor real: soporta escrituras concurrentes de varias cajas con bloqueo por fila (InnoDB), múltiples workers de uvicorn, índice FullText para la búsqueda por nombre (meta < 50 ms con 5.000 productos), backups con mariadb-dump y réplicas. SQLite fue descartado: limita a una escritura a la vez y a un solo worker, no tiene FullText y obligaba a mantener dos dialectos y una sincronización de fin de día.
 
 SQLAlchemy 2.0 (ORM): Usaremos el Mapeo Imperativo. Esto nos permite desacoplar las tablas de la base de datos de nuestras clases de Python. Si mañana decidís subir la base de datos a la nube (AWS/Azure), solo cambiás la cadena de conexión.
 
-Alembic: Es el sistema de "Control de Versiones" para la base de datos. Si agregás una columna "Descuento" a los productos, Alembic actualiza la base de datos en la PC del kiosquero sin borrar sus datos.
+Alembic: Es el sistema de "Control de Versiones" para la base de datos. Si agregás una columna "Descuento" a los productos, Alembic actualiza la base de datos del servidor sin borrar sus datos. Las migraciones se escriben solo para MariaDB y se aplican como paso de despliegue (poetry run alembic upgrade head), una sola vez y antes de levantar el servidor. La aplicación no migra al arrancar: verifica que el esquema esté en la última revisión y, si no, se detiene.
 
 Procesamiento y Performance
 Polars: Reemplaza a Pandas. Para un kiosco que recibe una lista de precios de 10,000 productos de un proveedor, Polars procesa ese archivo usando todos los núcleos del procesador. Lo que en Excel tarda un minuto, en Polars tarda milisegundos.
 
-Distribución y DevOps Local
-Nuitka: No es un simple "empaquetador" como PyInstaller. Nuitka compila el código Python a C++. Esto da dos beneficios:
+Distribución y Despliegue
+v2.0 (vigente): la aplicación se despliega en un servidor (FastAPI + uvicorn con POS_WORKERS workers, MariaDB y el bundle de frontend/dist). Las cajas solo necesitan un navegador. Nuitka e Inno Setup quedan deprecados; se conservan abajo como referencia de la v1 desktop.
+
+[Deprecado — v1 desktop] Nuitka: No es un simple "empaquetador" como PyInstaller. Nuitka compila el código Python a C++. Esto da dos beneficios:
 
 Velocidad: El código corre más rápido.
 
 Seguridad: Hace que sea muy difícil para un tercero "robar" tu código fuente o crackear el sistema.
 
-Inno Setup: Es la herramienta estándar para crear instaladores .exe profesionales en Windows. Permite instalar MariaDB como un servicio automáticamente durante la instalación del POS.
+[Deprecado — v1 desktop] Inno Setup: Es la herramienta estándar para crear instaladores .exe profesionales en Windows. Permite instalar MariaDB como un servicio automáticamente durante la instalación del POS.

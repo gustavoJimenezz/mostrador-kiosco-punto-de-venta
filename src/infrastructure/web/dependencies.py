@@ -11,8 +11,8 @@ from typing import Generator
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
-from src.infrastructure.persistence.sqlite_product_repository import (
-    SqliteProductRepository,
+from src.infrastructure.persistence.mariadb_product_repository import (
+    MariadbProductRepository,
 )
 from src.infrastructure.persistence.mariadb_cash_repository import (
     MariadbCashRepository,
@@ -95,9 +95,9 @@ def require_admin(auth: dict = Depends(require_auth)) -> dict:
     return auth
 
 
-def get_product_repo(session: Session = Depends(get_session)) -> SqliteProductRepository:
+def get_product_repo(session: Session = Depends(get_session)) -> MariadbProductRepository:
     """Provee el repositorio de productos para la sesión actual."""
-    return SqliteProductRepository(session)
+    return MariadbProductRepository(session)
 
 
 def get_cash_repo(session: Session = Depends(get_session)) -> MariadbCashRepository:
