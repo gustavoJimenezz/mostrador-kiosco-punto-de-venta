@@ -1,3 +1,43 @@
+Documentación de cambios — Base de Datos POS
+
+Actualización del esquema de base de datos para adaptar el punto de venta a distintos rubros manteniendo una estructura simple, trazable y con alcance acotado.
+
+1. Catálogo y variantes (store_settings, products, product_variants)
+
+store_settings: guarda business_mode (SIMPLE, VARIANTS, WEIGHTED) para que el frontend adapte formularios y etiquetas según el rubro sin duplicar tablas.
+
+products: conserva los datos generales del producto (name, category_id, is_active). Se elimina track_stock porque todos los productos descuentan stock.
+
+product_variants: representa la presentación vendible con su propio barcode (opcional), unit (UN, KG, LT, MT), current_cost, margin_percent, stock y min_stock.
+
+Todo producto tiene al menos una variante (label = 'Estándar' por defecto).
+
+stock, min_stock y sale_items.quantity pasan de INT a NUMERIC(12,3) para soportar unidades enteras y fracciones/pesos.
+
+2. Ventas, pagos y rentabilidad (sale_payments, sale_items)
+
+payment_methods y sale_payments: reemplazan la columna fija payment_method en sales y las columnas fijas de medios de pago en cash_closes. Permiten uno o más cobros por venta y aplican efectivo (CASH) por defecto si no se indica otro.
+
+sale_items.cost_at_sale: guarda el costo unitario al momento de la venta junto con price_at_sale, preservando la ganancia histórica ante futuros cambios de costo.
+
+3. Trazabilidad y borrado seguro (stock_movements, is_active, ON DELETE RESTRICT)
+
+stock_movements: registra cada cambio de stock con variant_id, movement_type (SALE, SALE_CANCEL, RESTOCK, ADJUSTMENT), quantity_delta (+ o -), note opcional y created_at.
+
+Soft delete: se incorpora is_active en products, product_variants y categories para desactivar registros sin borrar historial.
+
+Restricción de borrado: se reemplazan cascadas destructivas por ON DELETE RESTRICT en tablas operativas e históricas para evitar pérdidas accidentales de datos.
+
+4. Caja y usuarios (cash_closes.user_id)
+
+Se vincula user_id a cash_closes para identificar quién abrió y operó la caja, asociando cada venta a su cash_close_id.
+
+5. Fuera de alcance en esta etapa
+
+Clientes y cuenta corriente: no se incluyen en este modelo.
+Multi-sucursal y multi-caja: postergados para una etapa futura.
+
+
 erDiagram
     store_settings {
         int id PK

@@ -15,7 +15,7 @@ Ese campo nulo equivale a "sesión activa". Cuando se cierra la caja, se asigna 
 En el dominio, esto se expone como propiedad:
 
 ```python
-# src/domain/models/cash_close.py
+# backend_trade_manager/domain/models/cash_close.py
 @property
 def is_open(self) -> bool:
     return self.closed_at is None
@@ -51,7 +51,7 @@ Ambas columnas son `nullable=True` en la tabla `cash_closes`. Siempre cambian ju
 ## Consulta que determina la sesión activa
 
 ```python
-# src/infrastructure/persistence/mariadb_cash_repository.py
+# backend_trade_manager/infrastructure/persistence/mariadb_cash_repository.py
 def get_open(self) -> Optional[CashClose]:
     return (
         self._session.query(CashClose)
@@ -70,7 +70,7 @@ Si retorna `None`, no hay sesión activa. El `.first()` garantiza que aunque exi
 `GetOrOpenCashClose.execute()` primero consulta `get_open()`. Si ya existe una sesión abierta, la retorna sin crear nada. Solo hace `INSERT` si no hay ninguna:
 
 ```python
-# src/application/use_cases/get_or_open_cash_close.py
+# backend_trade_manager/application/use_cases/get_or_open_cash_close.py
 existing = self._cash_repo.get_open()
 if existing is not None:
     return existing   # idempotente
@@ -86,7 +86,7 @@ Esto protege contra doble apertura si el usuario navega varias veces a la pesta�
 ## Cierre: mutación en el dominio + persistencia
 
 ```python
-# src/application/use_cases/close_cash_close.py
+# backend_trade_manager/application/use_cases/close_cash_close.py
 cash_close = self._cash_repo.get_open()
 if cash_close is None:
     raise ValueError("No hay ningún arqueo de caja abierto para cerrar.")
@@ -118,11 +118,11 @@ Esto garantiza consistencia aunque una venta no tenga `cash_close_id` asignado.
 
 | Archivo | Rol |
 |---------|-----|
-| `src/domain/models/cash_close.py` | Entidad `CashClose`, property `is_open`, método `close()` |
-| `src/domain/ports/cash_repository.py` | Puerto `CashCloseRepository` con contrato de `get_open()` |
-| `src/infrastructure/persistence/tables.py` | Definición de `cash_closes_table` (columnas nullable) |
-| `src/infrastructure/persistence/mariadb_cash_repository.py` | Implementación de `get_open()`, `save()` |
-| `src/application/use_cases/get_or_open_cash_close.py` | Lógica de apertura idempotente |
-| `src/application/use_cases/close_cash_close.py` | Lógica de cierre con validación |
-| `src/infrastructure/ui/presenters/cash_presenter.py` | `_active_close`: estado en capa de presentación |
-| `src/infrastructure/ui/views/cash_close_view.py` | Habilitación de botones según estado |
+| `backend_trade_manager/domain/models/cash_close.py` | Entidad `CashClose`, property `is_open`, método `close()` |
+| `backend_trade_manager/domain/ports/cash_repository.py` | Puerto `CashCloseRepository` con contrato de `get_open()` |
+| `backend_trade_manager/infrastructure/persistence/tables.py` | Definición de `cash_closes_table` (columnas nullable) |
+| `backend_trade_manager/infrastructure/persistence/mariadb_cash_repository.py` | Implementación de `get_open()`, `save()` |
+| `backend_trade_manager/application/use_cases/get_or_open_cash_close.py` | Lógica de apertura idempotente |
+| `backend_trade_manager/application/use_cases/close_cash_close.py` | Lógica de cierre con validación |
+| `backend_trade_manager/infrastructure/ui/presenters/cash_presenter.py` | `_active_close`: estado en capa de presentación |
+| `backend_trade_manager/infrastructure/ui/views/cash_close_view.py` | Habilitación de botones según estado |

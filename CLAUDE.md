@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **Rol:** Actuar como Ingeniero de Software Senior y Arquitecto de Soluciones.
 - **Salida:** Sin introducciones ni explicaciones innecesarias. Si una tarea es ambigua, hacer preguntas aclaratorias antes de generar código. Usar bloques de código con el lenguaje especificado.
 - **Enfoque:** Antes de escribir código complejo, explicar brevemente el enfoque a tomar.
-- **Coherencia documental:** Todo lo que se implemente debe ser coherente con el contenido de `doc/aspectos-tecnicos.md` y `doc/plan-de-ejecucion.md`. Ante cualquier contradicción entre una instrucción puntual y la documentación, consultar al usuario antes de proceder.
+- **Coherencia documental:** Todo lo que se implemente debe ser coherente con `doc/aspectos-tecnicos.md` (arquitectura y esquema), `doc/architecture/API-CONTRACT.md` (contrato REST) y `doc/plan-frontend-nuevo.md` (frontend nuevo). Ante cualquier contradicción entre una instrucción puntual y la documentación, consultar al usuario antes de proceder.
 
 ## Project Overview
 
@@ -18,54 +18,55 @@ Sistema POS (Point-of-Sale) genérico para comercios minoristas en Argentina (ki
 
 | Capa | Herramienta | Notas |
 |------|-------------|-------|
-| Lenguaje | Python 3.12+ | Tipado estático con `typing` |
-| Validación | Pydantic v2 | En capa de aplicación (no en dominio) |
-| UI | PySide6 (Qt) | Patrón MVP; diseño en Qt Designer (.ui files) |
+| Lenguaje backend | Python 3.12+ | Tipado estático con `typing`; dependencias con Poetry |
+| API | FastAPI + uvicorn | Routers en `backend_trade_manager/infrastructure/web/routers/`; sesión por cookie firmada |
+| Validación | Pydantic v2 | En la capa web/aplicación (no en dominio) |
 | ORM | SQLAlchemy 2.0 | Mapeo imperativo (no declarativo) |
-| Base de datos | MariaDB | Motor InnoDB/Aria; soporta multi-terminal |
-| Migraciones | Alembic | Control de versiones del esquema |
-| Importación masiva | Polars | Reemplaza Pandas para listas Excel de proveedores |
-| Compilación | Nuitka | Compila a C++; genera `.exe` para Windows |
-| Instalador | Inno Setup | Empaqueta POS.exe + MariaDB Portable |
+| Base de datos | MariaDB | InnoDB; única base, servidor central multi-terminal |
+| Migraciones | Alembic | Esquema base `0001_generic` |
+| Importación masiva | `csv` + `openpyxl` | Polars descartado (CPU sin AVX2) |
+| Frontend | React 18 + TypeScript (strict) + Vite | Carpeta `frontend/` (nueva); estado con Zustand; tests con Vitest |
 
 ## Arquitectura Hexagonal (Ports & Adapters)
 
 ```
-src/
-├── domain/           # Core puro - CERO dependencias externas
-│   ├── models/       # Product, Sale, CashClose, Price (Value Object)
-│   ├── services/     # PriceCalculator, StockManager
-│   └── ports/        # Interfaces/Protocolos (ProductRepository, PrinterBase)
+backend_trade_manager/
+├── domain/              # Core puro - CERO dependencias externas
+│   ├── models/          # Product, ProductVariant, Sale, SalePayment, CashClose, StockMovement, Price (VO)...
+│   ├── services/        # PriceCalculator
+│   └── ports/           # Protocols (ProductRepository, VariantRepository, SaleRepository, ...)
 ├── application/
-│   └── use_cases/    # ProcessSale, UpdateBulkPrices, GetProductByCode
-├── infrastructure/
-│   ├── persistence/  # SQLAlchemy + MariaDB (implementa ports de dominio)
-│   ├── ui/           # PySide6 Windows, Widgets, Presenters (MVP)
-│   └── hardware/     # PrinterAdapter (ESC/POS via pywin32), BarcodeAdapter
-└── main.py           # Composition Root - inyección de dependencias
-tests/                # Unitarios en Linux, Integración en Windows
-alembic/              # Migraciones de DB
+│   └── use_cases/       # ProcessSale, CancelSale, AdjustStock, CreateProduct, UpdateBulkPrices...
+└── infrastructure/
+    ├── persistence/     # tables.py, mappings.py, repositorios MariaDB (implementan ports)
+    ├── importers/       # BulkPriceImporter (CSV/XLSX/XLS)
+    └── web/             # app.py (composition root), dependencies.py, schemas.py, routers/
+web_main.py              # Punto de entrada (uvicorn)
+alembic/                 # Migraciones de DB
+frontend/                # SPA React + TS (nueva, en construcción)
+frontend-backup/         # Frontend anterior: SOLO referencia visual y funcional, no se modifica
+tests/                   # Vacío: se reescribirá con tests de endpoints
 ```
 
-**Regla fundamental:** El dominio no puede importar nada de `infrastructure/` ni de `application/`. Los tests unitarios del dominio NO necesitan base de datos.
+**Regla fundamental:** El dominio no puede importar nada de `infrastructure/` ni de `application/`. La capa de aplicación depende solo de puertos.
 
 ## Reglas Críticas de Negocio
 
 - **Aritmética monetaria:** Usar siempre `decimal.Decimal` con `ROUND_HALF_UP`. Nunca `float` para precios o costos en ARS.
 - **Precio y costo histórico inmutables:** `sale_items.price_at_sale` y `sale_items.cost_at_sale` se fijan en el servidor al vender. Nunca recalcular retroactivamente; la rentabilidad usa `cost_at_sale`.
 - **Atomicidad en ventas:** Una venta (cabecera + ítems + pagos + descuento de stock + `stock_movements`) se ejecuta en una sola transacción de DB. O todo, o nada.
-- **Cantidades:** `Decimal` con 3 decimales (`NUMERIC(12,3)`). La `unit` de la variante define si admite fracción (KG, GR, LT, ML, MT, CM, M2); el resto solo enteros (`src/domain/models/unit.py`).
+- **Cantidades:** `Decimal` con 3 decimales (`NUMERIC(12,3)`). La `unit` de la variante define si admite fracción (KG, GR, LT, ML, MT, CM, M2); el resto solo enteros (`backend_trade_manager/domain/models/unit.py`).
 - **Stock solo vía movimientos:** Todo cambio de `product_variants.stock` registra un `stock_movement` (SALE, SALE_CANCEL, RESTOCK, ADJUSTMENT). Nunca editar el stock directamente.
 - **Pagos mixtos:** Medios de pago configurables (`payment_methods`). `sum(sale_payments.amount) == sales.total_amount`; el vuelto no se persiste. Solo el código `CASH` suma al efectivo esperado del arqueo.
 - **Baja lógica:** productos, variantes, categorías y medios de pago se desactivan (`is_active = 0`); las FK de historial son `ON DELETE RESTRICT`.
 - **Servidor central:** MariaDB es la única base de datos (sin SQLite ni sincronización local). `DATABASE_URL` es obligatoria y debe ser `mysql+pymysql://`; la app no arranca sin ella. Las cajas son navegadores; sin conexión al servidor no operan.
-- **UI no bloqueante:** Usar `QThread`/Worker para consultas a la DB. Si el hilo principal se bloquea, el lector de barras puede perder caracteres.
+- **UI no bloqueante:** Las llamadas a la API son asíncronas y el input de búsqueda/escáner mantiene el foco; nunca bloquear el hilo de render mientras se espera al servidor (el lector de barras puede perder caracteres).
 
 ## Reglas de Desarrollo
 
 1. **Calidad de Código:** Seguir Clean Code. Código modular y con responsabilidad única.
-2. **Documentación:** Cada función nueva debe incluir docstring en Python (formato Google o NumPy).
-3. **Manejo de Errores:** Priorizar manejo robusto de excepciones y validaciones de entrada en los límites del sistema (UI, importaciones, adaptadores de hardware).
+2. **Documentación:** Cada función nueva debe incluir docstring en Python (formato Google o NumPy). Todo cambio en endpoints se refleja en `doc/architecture/API-CONTRACT.md`.
+3. **Manejo de Errores:** Priorizar manejo robusto de excepciones y validaciones de entrada en los límites del sistema (endpoints, UI, importaciones).
 4. **Comandos Python:** Usar siempre `python3` en lugar de `python` en cualquier comando de terminal (ej: `python3 -m ...`). Para ejecutar scripts o módulos del proyecto, preferir `poetry run python3 ...`.
 5. **Skill `committing`:** No invocar el skill `/committing` de forma automática. Ejecutarlo solo cuando el usuario lo solicite explícitamente.
 
@@ -76,11 +77,18 @@ alembic/              # Migraciones de DB
 - Los Value Objects (ej: `Price`) deben ser inmutables.
 - El mapeo ORM es **imperativo** en `infrastructure/persistence/`, nunca en las clases de dominio.
 
-### UI (PySide6 / MVP)
-- La lógica de presentación va en el **Presenter**, no en los Widgets.
-- Los atajos de teclado F1-F12 son la interfaz primaria (keyboard-first).
-- Los archivos `.ui` de Qt Designer se cargan dinámicamente.
-- Configurar `Qt.HighDpiScaleFactorRoundingPolicy` para soporte multi-resolución en Windows.
+### Frontend (React + TypeScript)
+- **Referencia:** `frontend-backup/` define el aspecto y las secciones a replicar; no se edita. Plan en `doc/plan-frontend-nuevo.md`.
+- **Estilos:** variables CSS de la paleta documentada (índigo `#4f46e5` como primario, verde `#059669` para total/cobro, rojo `#dc2626` para acciones destructivas). Sin librerías de UI.
+- **Contrato:** los tipos TS se derivan de `doc/architecture/API-CONTRACT.md` y viven en un único módulo compartido (no tipos duplicados por página).
+- **Números:** montos y cantidades viajan como `string`. Nunca `parseFloat` para dinero: usar enteros escalados (centavos / milésimas) con redondeo HALF_UP idéntico al servidor (subtotal por línea redondeado, total = suma de subtotales).
+- **Variantes y unidades:** el POS opera sobre `variant_id`; las unidades fraccionables (KG, GR, LT, ML, MT, CM, M2) admiten 3 decimales. `business_mode` solo cambia la presentación.
+- **Pagos:** medios de pago desde `GET /api/payment-methods` (nunca hardcodeados); `payments[]` debe sumar exactamente el total; el vuelto se calcula en el cliente y no se envía.
+- **Stock:** nunca se edita por `PUT`; reposición y ajustes vía `POST /api/variants/{id}/stock-movements`.
+- **Keyboard-first:** atajos F1-F12 como interfaz primaria (F1 venta, F2 historial de ventas, F4/F12 cobrar, F5 inventario, F6 editar stock, F7 reponer stock, F9 importar, F10 caja); Enter/Esc en modales.
+- **Fechas:** usar fecha local (no `toISOString()`, que es UTC).
+- **Errores:** mostrar `detail` del backend; si es una lista (422 de Pydantic), formatear sus `msg`.
+- `node_modules/` y `dist/` no se versionan.
 
 ### Base de Datos
 - Migraciones Alembic solo para MariaDB (no agregar ramas por dialecto).
@@ -88,7 +96,6 @@ alembic/              # Migraciones de DB
 - Índice único en `product_variants.barcode` (búsqueda por EAN-13; nullable para productos sin código).
 - FullText Index en `products.name` (búsqueda fuzzy por nombre).
 - Meta de performance: búsqueda por nombre < 50ms con 5,000 registros.
-- Usar rutas UNC para impresoras térmicas en Windows (`\\localhost\Ticketera`).
 
 ### Tests
 - Cobertura 100% en `domain/` (lógica de cálculo de precios y márgenes).
@@ -96,21 +103,26 @@ alembic/              # Migraciones de DB
 - Tests de integración (hardware, impresión) requieren Windows 11.
 - **Ejecutar tests siempre con Poetry:** `poetry run pytest` (nunca `python -m pytest` directamente).
 
-## Comandos de Compilación (Windows 11)
+## Comandos de Desarrollo
 
 ```bash
-# Compilar a ejecutable único
-python -m nuitka --standalone --show-memory --plugin-enable=pyside6 --windows-uac-admin --onefile main.py
+# Migraciones (antes de levantar el backend)
+poetry run alembic upgrade head
 
-# Para PCs con discos mecánicos: usar --standalone (carpeta) en lugar de --onefile
+# Backend (http://localhost:8000, docs en /api/docs)
+poetry run python3 web_main.py
+
+# Frontend (http://localhost:5173, proxy /api -> :8000)
+cd frontend && npm run dev
+npm run build      # tsc -b && vite build -> frontend/dist (servido por FastAPI)
+npm test           # vitest
 ```
 
-## Epics de Desarrollo (Plan de Ejecución)
+## Estado del Proyecto
 
-| Epic | Entorno | Estado |
-|------|---------|--------|
-| 1. Dominio puro (modelos + ports) | Ubuntu/Linux | Pendiente |
-| 2. Infraestructura MariaDB + SQLAlchemy | Ubuntu/Linux (o Docker) | Pendiente |
-| 3. UI PySide6 + importador Polars | Ubuntu/Linux | Pendiente |
-| 4. Adaptadores de hardware (impresora térmica, DPI) | Windows 11 | Pendiente |
-| 5. Nuitka + Inno Setup | Windows 11 | Pendiente |
+| Etapa | Estado |
+|------|--------|
+| Backend genérico multi-rubro (dominio, MariaDB, API) | Hecho |
+| Contrato de API (`doc/architecture/API-CONTRACT.md`) | Hecho |
+| Frontend nuevo React + TS (`doc/plan-frontend-nuevo.md`) | En curso |
+| Tests de endpoints | Pendiente |

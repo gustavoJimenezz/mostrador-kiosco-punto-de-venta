@@ -17,7 +17,7 @@ Utilizaremos Arquitectura Hexagonal (Ports & Adapters). El objetivo es que el "C
 Estructura de Carpetas (Project Layout)
 
 kiosco_pos/
-├── src/
+├── backend_trade_manager/
 │   ├── domain/                # El "Core" (Puro Python, sin dependencias)
 │   │   ├── models/            # Product, Sale, Price (Value Object)
 │   │   ├── services/          # PriceCalculator, StockManager
@@ -51,7 +51,7 @@ Adaptador de Entrada: FastAPI recibe los requests del frontend React y "empuja" 
 Adaptador de Salida: SQLAlchemy recibe la orden de guardar y la escribe en MariaDB.
 
 Diseño de Base de Datos (esquema genérico multi-rubro)
-El POS no está atado a un rubro: el mismo esquema sirve para un kiosco, un almacén, una verdulería, una fiambrería, una ferretería o un local de indumentaria. La migración base es alembic/versions/0001_initial_generic_schema.py y la definición vive en src/infrastructure/persistence/tables.py.
+El POS no está atado a un rubro: el mismo esquema sirve para un kiosco, un almacén, una verdulería, una fiambrería, una ferretería o un local de indumentaria. La migración base es alembic/versions/0001_initial_generic_schema.py y la definición vive en backend_trade_manager/infrastructure/persistence/tables.py.
 
 ```mermaid
 erDiagram
@@ -173,7 +173,7 @@ Producto vs. variante
 
 Unidades y venta fraccionada
 - product_variants.unit define si la cantidad admite decimales: KG, GR, LT, ML, MT, CM y M2 sí; UN (y cualquier otra unidad) solo enteros.
-- La regla vive en el dominio (src/domain/models/unit.py) y se valida en ventas, ajustes e importaciones.
+- La regla vive en el dominio (backend_trade_manager/domain/models/unit.py) y se valida en ventas, ajustes e importaciones.
 
 business_mode (store_settings, fila única id = 1)
 Solo cambia la presentación del POS; el dominio siempre trabaja con variantes y cantidades decimales.

@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Sistema POS offline-first para kioscos en Argentina"
 authors = ["gustavoJimenezz"]
 readme = "README.md"
-packages = [{ include = "src" }]
+packages = [{ include = "backend_trade_manager" }]
 
 [tool.poetry.dependencies]
 python = ">=3.12,<3.15"
@@ -44,7 +44,7 @@ markers = [
 ]
 
 [tool.coverage.run]
-source = ["src/domain"]
+source = ["backend_trade_manager/domain"]
 omit = ["tests/*"]
 
 [tool.coverage.report]

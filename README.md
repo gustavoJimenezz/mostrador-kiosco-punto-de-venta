@@ -105,7 +105,7 @@ Al ejecutar `alembic upgrade head` se crea automáticamente un usuario administr
 poetry run pytest tests/ -m "not integration" -v
 
 # Con cobertura del dominio
-poetry run pytest tests/domain/ tests/unit/ --cov=src/domain --cov-report=term-missing
+poetry run pytest tests/domain/ tests/unit/ --cov=backend_trade_manager/domain --cov-report=term-missing
 
 # Integración (requiere MariaDB)
 POS_TEST_DB_URL="mysql+pymysql://root:root@localhost:3306/kiosco_test" \
@@ -138,10 +138,10 @@ POS_TEST_DB_URL="mysql+pymysql://root:root@localhost:3306/kiosco_test" \
 Todo el código de hot-reload está marcado con la etiqueta `[DEV_ONLY]`. Para ubicar y eliminar todos los puntos:
 
 ```bash
-grep -rn "\[DEV_ONLY\]" src/
+grep -rn "\[DEV_ONLY\]" backend_trade_manager/
 ```
 
-Archivos afectados: `src/infrastructure/ui/windows/main_window.py`
+Archivos afectados: `backend_trade_manager/infrastructure/ui/windows/main_window.py`
 
 Elementos a eliminar:
 - `import importlib` (línea marcada con `[DEV_ONLY]`)

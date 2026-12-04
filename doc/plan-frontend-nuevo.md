@@ -1,0 +1,99 @@
+# Plan — Frontend nuevo (React + TypeScript)
+
+El frontend anterior está en `frontend-backup/`. Usaba el contrato viejo de la API (un solo medio de pago, cantidades enteras, sin variantes).
+
+El frontend nuevo va en `frontend/` y conserva el **aspecto** y las **secciones** del backup, pero consume la API actual descrita en `doc/architecture/API-CONTRACT.md`.
+
+## 1. Stack
+
+- React 18 + TypeScript (`strict`) + Vite
+- Zustand (estado del carrito y de la sesión)
+- Vitest (tests de utilidades)
+- Proxy de desarrollo: `/api` → `http://localhost:8000`
+
+## 2. Paleta de colores
+
+Tomada de `frontend-backup/src/index.css`. Se define con variables CSS en `:root`.
+
+| Rol | Variable | Color |
+|---|---|---|
+| Fondo de la app | `--surface` | `#f9fafb` |
+| Tarjetas, inputs, header | `--surface-card` / `--surface-input` | `#ffffff` |
+| Hover / ítem activo | `--surface-hover` / `--primary-light` | `#eef2ff` |
+| Primario (índigo) | `--primary` / `--primary-hover` | `#4f46e5` / `#4338ca` |
+| Texto principal | `--text-primary` | `#374151` |
+| Texto secundario | `--text-secondary` | `#6b7280` |
+| Texto de ayuda | `--text-hint` | `#9ca3af` |
+| Texto sobre primario | `--text-on-primary` | `#ffffff` |
+| Bordes | `--border` / `--border-focus` | `#e5e7eb` / `#4f46e5` |
+| Éxito (total, cobrar) | `--success` / `--success-hover` / `--success-light` | `#059669` / `#047857` / `#d1fae5` |
+| Peligro (anular, cerrar caja) | `--danger` / `--danger-hover` / `--danger-light` | `#dc2626` / `#b91c1c` / `#fee2e2` |
+| Advertencia (stock bajo) | `--warning` / `--warning-hover` / `--warning-amber` / `--warning-light` | `#d97706` / `#b45309` / `#ca8a04` / `#fef9c3` |
+| Teal (acciones de caja) | `--teal` / `--teal-hover` | `#0f766e` / `#0d9488` |
+| Botón secundario | `--btn-sec-bg` / `--btn-sec-text` / `--btn-sec-hover` | `#e2e8f0` / `#334155` / `#cbd5e1` |
+| Información | `--info` / `--info-surface` / `--info-border` / `--info-text` | `#1d4ed8` / `#f0f9ff` / `#bae6fd` / `#0c4a6e` |
+| Acento violeta (transferencias en el calendario) | — | `#7c3aed` |
+
+## 3. Aspecto
+
+- **Estilo:** claro y plano, con grises y un acento índigo.
+- **Tipografía:** `"Segoe UI", "Ubuntu", system-ui, sans-serif` a 14 px. Los códigos de barras van en monospace.
+- **Bordes redondeados:**
+  - 6 px en botones e inputs.
+  - 8 px en tarjetas.
+  - 12 px en modales.
+  - Forma de píldora en los badges.
+- **Pantalla completa sin scroll global:** `100vh`. Cada panel tiene su propio scroll.
+- **Header fijo de 48 px:**
+  - A la izquierda, la marca en índigo.
+  - Al centro, las pestañas con subrayado de 3 px y su atajo (F1, F10…).
+  - A la derecha, el usuario, el botón de cierre de caja y el de salir.
+- **Pantalla de venta en dos columnas:**
+  - Izquierda (~70%): buscador con desplegable de resultados y tabla del carrito con controles de cantidad.
+  - Derecha (30%): bloque con el **TOTAL en verde a 40 px**, botones de cobro y atajos disponibles.
+- **Administración:**
+  - Sidebar de 200 px. El ítem activo lleva fondo índigo claro y borde izquierdo índigo.
+  - Área de contenido con título y acciones arriba.
+- **Modales:** centrados sobre un overlay oscuro, con título arriba y botones abajo a la derecha.
+- **Pensada para teclado:**
+  - Atajos F1–F12.
+  - Enter y Esc en los modales.
+  - Flechas en los desplegables.
+
+## 4. Secciones
+
+### Secciones que tenía `frontend-backup`
+
+| # | Sección | Atajo | Archivo en el backup | Cambios en el frontend nuevo |
+|---|---|---|---|---|
+| 1 | Login (usuario + PIN) | — | `pages/Login.tsx` | Igual |
+| 2 | Apertura de caja (modal) | — | `App.tsx` | Igual |
+| 3 | Venta / POS: búsqueda, carrito, ventas del día | F1 | `pages/POS.tsx` | Variantes, cantidad decimal para venta por peso y vista según `business_mode` |
+| 4 | Cobro y vuelto (modal) | F4 / F12 | `components/ChangeDialog.tsx` | Medios de pago desde la API y pagos mixtos |
+| 5 | Movimientos de caja (ingresos y egresos) | F10 | `pages/CashView.tsx` | Igual |
+| 6 | Calendario de cajas (con notas) | — | `pages/CalendarView.tsx` | Totales por medio de pago |
+| 7 | Cierre de caja / arqueo | botón | `pages/CashCloseView.tsx` | Usa `expected_cash` y `cash_difference` del servidor |
+| 8 | PIN de admin para entrar al panel | — | `App.tsx` | Igual |
+| 9 | Admin › Inventario (productos y categorías) | F5 | `pages/admin/InventoryView.tsx` | Producto con variantes |
+| 10 | Admin › Historial de caja | — | `pages/admin/CashHistoryView.tsx` | Totales por medio de pago |
+| 11 | Admin › Historial de ventas (con anulación) | F2 | `pages/admin/SalesHistoryView.tsx` | Pagos mixtos |
+| 12 | Admin › Editar stock | F6 | `pages/admin/StockEditView.tsx` | Ajuste (`ADJUSTMENT`) indicando el stock final |
+| 13 | Admin › Inyectar stock | F7 | `pages/admin/StockInjectView.tsx` | Reposición (`RESTOCK`) |
+| 14 | Admin › Importar lista de precios | F9 | `pages/admin/ImportView.tsx` | Más campos de mapeo: `unit`, `label`, `stock`, `min_stock`, `margin_percent` |
+
+### Secciones nuevas (las requiere la API actual)
+
+| Sección | Endpoint principal |
+|---|---|
+| Admin › Medios de pago | `/api/payment-methods` |
+| Admin › Configuración del negocio (`business_mode`) | `/api/settings` |
+| Admin › Stock bajo | `/api/products/low-stock` |
+| Admin › Movimientos de stock por variante | `/api/variants/{id}/stock-movements` |
+
+## 5. Próximos pasos
+
+1. **Base:** crear el proyecto Vite, los estilos con esta paleta, el cliente de API y los tipos según el contrato.
+2. **Sesión y layout:** login, header con pestañas, apertura de caja y PIN de admin.
+3. **Venta y cobro.**
+4. **Caja:** movimientos, cierre y calendario.
+5. **Administración:** una sección por vez.

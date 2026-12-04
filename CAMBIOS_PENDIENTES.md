@@ -8,8 +8,8 @@
 ### Contexto
 
 En arquitectura hexagonal, los adaptadores de entrada (routers FastAPI) deben depender
-de los **puertos** (`src/domain/ports/`), no de las implementaciones concretas.
-`src/infrastructure/web/dependencies.py` debe ser el **único** lugar que nombra clases
+de los **puertos** (`backend_trade_manager/domain/ports/`), no de las implementaciones concretas.
+`backend_trade_manager/infrastructure/web/dependencies.py` debe ser el **único** lugar que nombra clases
 concretas (`MariadbProductRepository`, `MariadbSaleRepository`, etc.).
 
 Durante la migración desktop → web los routers quedaron tipados con las clases concretas
@@ -22,12 +22,12 @@ modificar `dependencies.py` **y además** los imports y anotaciones de cada rout
 
 | Archivo | Clases concretas referenciadas |
 |---|---|
-| `src/infrastructure/web/dependencies.py:15-27, 98-120` | Todas (imports + tipos de retorno) |
-| `src/infrastructure/web/routers/pos.py:24-25, 82, 116, 143, 172-173, 237` | `MariadbProductRepository`, `MariadbSaleRepository` |
-| `src/infrastructure/web/routers/admin.py:27-30, 145-337` | `MariadbProductRepository`, `MariaDbCategoryRepository`, `MariadbSaleRepository`, `MariadbUserRepository` |
-| `src/infrastructure/web/routers/cash.py:26, 78-357` | `MariadbCashRepository` |
-| `src/infrastructure/web/routers/auth.py:21, 44, 60, 99` | `MariadbUserRepository` |
-| `src/infrastructure/web/routers/import_.py:25, 126` | `MariaDbCategoryRepository` |
+| `backend_trade_manager/infrastructure/web/dependencies.py:15-27, 98-120` | Todas (imports + tipos de retorno) |
+| `backend_trade_manager/infrastructure/web/routers/pos.py:24-25, 82, 116, 143, 172-173, 237` | `MariadbProductRepository`, `MariadbSaleRepository` |
+| `backend_trade_manager/infrastructure/web/routers/admin.py:27-30, 145-337` | `MariadbProductRepository`, `MariaDbCategoryRepository`, `MariadbSaleRepository`, `MariadbUserRepository` |
+| `backend_trade_manager/infrastructure/web/routers/cash.py:26, 78-357` | `MariadbCashRepository` |
+| `backend_trade_manager/infrastructure/web/routers/auth.py:21, 44, 60, 99` | `MariadbUserRepository` |
+| `backend_trade_manager/infrastructure/web/routers/import_.py:25, 126` | `MariaDbCategoryRepository` |
 
 ### Cambio propuesto
 
@@ -35,13 +35,13 @@ modificar `dependencies.py` **y además** los imports y anotaciones de cada rout
    retorno con el puerto.
 
    ```python
-   from src.domain.ports.product_repository import ProductRepository
+   from backend_trade_manager.domain.ports.product_repository import ProductRepository
 
    def get_product_repo(session: Session = Depends(get_session)) -> ProductRepository:
        return MariadbProductRepository(session)  # única línea a cambiar si se reemplaza el adaptador
    ```
 
-2. En cada router: eliminar los imports de `src.infrastructure.persistence.*` y tipar
+2. En cada router: eliminar los imports de `backend_trade_manager.infrastructure.persistence.*` y tipar
    los parámetros con el puerto.
 
    ```python
@@ -72,7 +72,7 @@ Antes de aplicar el cambio hay que decidir entre A y B.
 - `MariadbCashRepository` define `save` dos veces (líneas 63 y 134). La segunda
   sobreescribe a la primera (despacha por tipo), por lo que la primera es código muerto.
   Conviene eliminarla al hacer este cambio.
-- `src/domain/ports/repositories.py` solo re-exporta `ProductRepository` "por
+- `backend_trade_manager/domain/ports/repositories.py` solo re-exporta `ProductRepository` "por
   compatibilidad". Hay que evaluar si sigue siendo necesario.
 - Routers como `pos.py:93` instancian el caso de uso inline
   (`GetProductByCode(product_repo)`). Como mejora futura, se pueden agregar factories de
@@ -81,15 +81,15 @@ Antes de aplicar el cambio hay que decidir entre A y B.
 
 ### Criterio de aceptación
 
-- [ ] Ningún archivo en `src/infrastructure/web/routers/` importa de `src.infrastructure.persistence`.
+- [ ] Ningún archivo en `backend_trade_manager/infrastructure/web/routers/` importa de `backend_trade_manager.infrastructure.persistence`.
 - [ ] `dependencies.py` es el único archivo web que referencia clases concretas.
 - [ ] Todos los métodos usados por los routers están declarados en algún puerto.
 - [ ] `poetry run pytest` pasa sin regresiones.
 
 ---
 
-## 2. Corregir typo en `README_ESTRUCTURE_SRC.md`
+## 2. Corregir typo en `README_ESTRUCTURE_BACKEND.md`
 
 **Estado:** Pendiente
 
-`### src/infractucture` y `##### src/infractucture/web/dependencies.py` deberían decir `infrastructure`.
+`### backend_trade_manager/infractucture` y `##### backend_trade_manager/infractucture/web/dependencies.py` deberían decir `infrastructure`.

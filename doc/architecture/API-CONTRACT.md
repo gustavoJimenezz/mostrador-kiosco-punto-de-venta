@@ -1,0 +1,833 @@
+# Contrato de la API REST — POS genérico
+
+Versión del esquema: migración Alembic `0001_generic`.
+Código fuente: `backend_trade_manager/infrastructure/web/routers/`. Hay documentación interactiva (OpenAPI) en `/api/docs`.
+
+## Índice
+
+1. [Convenciones generales](#1-convenciones-generales)
+2. [Autenticación — `/api/auth`](#2-autenticación--apiauth)
+3. [Configuración — `/api/settings`](#3-configuración--apisettings)
+4. [Punto de venta — catálogo y ventas](#4-punto-de-venta--catálogo-y-ventas)
+5. [Caja — `/api/cash`](#5-caja--apicash)
+6. [Administración — catálogo](#6-administración--catálogo)
+7. [Administración — stock](#7-administración--stock)
+8. [Administración — categorías](#8-administración--categorías)
+9. [Administración — medios de pago](#9-administración--medios-de-pago)
+10. [Administración — ventas y usuarios](#10-administración--ventas-y-usuarios)
+11. [Importación masiva — `/api/import`](#11-importación-masiva--apiimport)
+12. [Tipos compartidos](#12-tipos-compartidos)
+13. [Flujo típico de una caja](#13-flujo-típico-de-una-caja)
+
+---
+
+## 1. Convenciones generales
+
+### Base y formato
+- Todos los endpoints cuelgan de `/api`.
+- Request y response son `application/json`, salvo la importación (`multipart/form-data`).
+- Las fechas y horas van en ISO 8601 sin zona horaria: `"2026-12-03T22:13:37.123456"` es hora local del servidor. Las fechas solas van como `YYYY-MM-DD`.
+
+### Números: siempre como `string`
+Los montos y las cantidades **nunca viajan como `number`**. Esto evita errores de punto flotante.
+
+| Tipo | Precisión | Ejemplos |
+|------|-----------|----------|
+| Monto (ARS) | 2 decimales | `"1250.50"`, `"0.00"` |
+| Cantidad / stock | 3 decimales | `"2.000"`, `"0.350"` |
+| Margen % | hasta 4 decimales | `"35.0000"`, `"87.5000"` |
+
+- En los requests se acepta cualquier decimal válido (`"2"`, `"0.35"`, `"1250.5"`) y el servidor lo redondea con `ROUND_HALF_UP`.
+- El separador decimal es el punto. La coma no se acepta.
+- Si el valor no es numérico, la respuesta es **422**.
+
+### Sesión y autenticación
+- La autenticación usa una cookie de sesión firmada (`SessionMiddleware`) que dura 24 h.
+- El cliente tiene que enviar las cookies en cada request (`credentials: 'include'`).
+- CORS habilitado para `http://localhost:5173` (dev de Vite).
+- En este documento, la columna **Auth** de cada endpoint dice qué permiso pide:
+  - `público`: sin sesión.
+  - `auth`: cualquier usuario logueado.
+  - `admin`: rol `admin`.
+
+### Errores
+Los errores de negocio responden con este formato:
+
+```json
+{ "detail": "Stock insuficiente para 'Queso cremoso': disponible=0.200, requerido=0.350" }
+```
+
+Los errores de validación de esquema de Pydantic (un campo faltante o con tipo incorrecto) responden **422** con `detail` como lista:
+
+```json
+{ "detail": [ { "type": "missing", "loc": ["body", "payments"], "msg": "Field required" } ] }
+```
+
+| Código | Significado |
+|--------|-------------|
+| 400 | Datos inválidos para la regla de negocio (ej: nombre vacío, código de barras duplicado) |
+| 401 | Sin sesión o PIN incorrecto |
+| 403 | La sesión no tiene rol `admin` |
+| 404 | Recurso inexistente |
+| 409 | Conflicto de estado (sin caja abierta, venta ya anulada, importación en curso, caja cerrada) |
+| 422 | Número inválido, cantidad o pago inválido, esquema inválido |
+
+### Reglas de dominio que afectan al cliente
+- **Unidades fraccionables:** `KG`, `GR`, `LT`, `ML`, `MT`, `CM`, `M2` aceptan decimales. Cualquier otra unidad (ej: `UN`) solo acepta cantidades enteras.
+- **Precio de venta:** no se envía nunca. El servidor lo calcula como `current_cost × (1 + margin_percent / 100)`, redondeado a centavos.
+- **Pagos:** la suma de `payments[].amount` tiene que ser **exactamente** el total de la venta. El vuelto se calcula en el frontend y no se envía.
+- **Stock:** no se edita directamente. Solo cambia con ventas, anulaciones y `stock-movements`.
+- **Bajas:** son lógicas (`is_active = false`). Nada se borra físicamente.
+
+---
+
+## 2. Autenticación — `/api/auth`
+
+| Método | Ruta | Auth | Descripción |
+|--------|------|------|-------------|
+| GET | `/api/auth/users` | público | Lista los usuarios activos para la pantalla de login |
+| POST | `/api/auth/login` | público | Login con PIN |
+| POST | `/api/auth/logout` | público | Cierra la sesión |
+| POST | `/api/auth/verify-admin-pin` | público | Verifica el PIN de cualquier admin, sin cambiar la sesión |
+| GET | `/api/auth/me` | auth | Devuelve los datos de la sesión activa |
+
+### GET `/api/auth/users`
+**200**
+```json
+[ { "id": 1, "name": "Administrador", "role": "admin" } ]
+```
+
+### POST `/api/auth/login`
+**Request**
+```json
+{ "user_id": 1, "pin": "1234" }
+```
+**200**: además setea la cookie de sesión.
+```json
+{ "user_id": 1, "user_name": "Administrador", "user_role": "admin" }
+```
+**401**: PIN incorrecto o usuario inexistente.
+
+### POST `/api/auth/logout`
+**200**
+```json
+{ "detail": "Sesión cerrada." }
+```
+
+### POST `/api/auth/verify-admin-pin`
+Sirve para autorizar una acción puntual (elevación) sin cambiar de usuario.
+
+**Request**
+```json
+{ "pin": "1234" }
+```
+**200**
+```json
+{ "ok": true }
+```
+**401**: el PIN no corresponde a ningún admin activo.
+
+### GET `/api/auth/me`
+**200**
+```json
+{ "user_id": 1, "user_name": "Administrador", "user_role": "admin" }
+```
+**401**: no hay sesión.
+
+---
+
+## 3. Configuración — `/api/settings`
+
+| Método | Ruta | Auth | Descripción |
+|--------|------|------|-------------|
+| GET | `/api/settings` | auth | Devuelve la configuración del negocio |
+| PUT | `/api/settings` | admin | Cambia `business_mode` |
+
+`business_mode` **solo cambia la interfaz**: la API se comporta igual en todos los modos.
+
+| Modo | Uso sugerido en la UI |
+|------|-----------------------|
+| `SIMPLE` | Una presentación por producto, sin mostrar variantes (kiosco, almacén) |
+| `VARIANTS` | Mostrar y elegir variantes: talle, color, medida (indumentaria, ferretería) |
+| `WEIGHTED` | Priorizar el ingreso de peso o medida (verdulería, fiambrería) |
+
+### GET `/api/settings`
+**200**
+```json
+{
+  "business_mode": "SIMPLE",
+  "available_modes": ["SIMPLE", "VARIANTS", "WEIGHTED"],
+  "updated_at": "2026-12-03T10:00:00"
+}
+```
+
+### PUT `/api/settings`
+**Request**: el valor no distingue mayúsculas de minúsculas.
+```json
+{ "business_mode": "WEIGHTED" }
+```
+**200**: mismo formato que el GET.
+**422**: modo inválido.
+
+---
+
+## 4. Punto de venta — catálogo y ventas
+
+| Método | Ruta | Auth | Descripción |
+|--------|------|------|-------------|
+| GET | `/api/products/barcode/{barcode}` | auth | Busca la variante activa con ese código exacto |
+| GET | `/api/products/search?q=` | auth | Busca variantes por nombre de producto o presentación |
+| GET | `/api/products/search-barcode?q=` | auth | Busca variantes por código parcial |
+| GET | `/api/payment-methods?include_inactive=false` | auth | Lista los medios de pago |
+| POST | `/api/sales` | auth | Registra una venta |
+| GET | `/api/sales?date=YYYY-MM-DD` | auth | Lista las ventas de un día con su detalle |
+
+### GET `/api/products/barcode/{barcode}`
+**200**: devuelve un [`VariantResponse`](#variantresponse).
+**404**: no existe una variante activa con ese código.
+**400**: código vacío.
+
+### GET `/api/products/search?q={texto}`
+- Con 3 o más caracteres, busca con FULLTEXT sobre el nombre del producto.
+- Si no hay resultados, o si el texto es más corto, busca con `LIKE` sobre el nombre y sobre el `label` de la variante.
+- Devuelve como máximo 50 resultados, ordenados por nombre y luego por presentación.
+
+**200**: `VariantResponse[]`
+
+### GET `/api/products/search-barcode?q={dígitos}`
+Busca variantes activas cuyo código de barras contiene `q`. Devuelve como máximo 50.
+**200**: `VariantResponse[]`
+
+### GET `/api/payment-methods`
+| Query | Tipo | Default |
+|-------|------|---------|
+| `include_inactive` | bool | `false` |
+
+**200**
+```json
+[
+  { "id": 1, "code": "CASH", "name": "Efectivo", "is_active": true },
+  { "id": 2, "code": "DEBIT", "name": "Débito", "is_active": true },
+  { "id": 3, "code": "TRANSFER", "name": "Transferencia", "is_active": true }
+]
+```
+
+### POST `/api/sales`
+Registra la venta en **una sola transacción**: cabecera, ítems, pagos, descuento de stock y movimientos `SALE`. El servidor fija `price_at_sale` y `cost_at_sale` y asigna la venta a la caja abierta.
+
+**Request**
+```json
+{
+  "items": [
+    { "variant_id": 1, "quantity": "0.350" },
+    { "variant_id": 2, "quantity": "1" }
+  ],
+  "payments": [
+    { "payment_method_id": 1, "amount": "7800" },
+    { "payment_method_id": 4, "amount": "10000" }
+  ]
+}
+```
+
+| Campo | Regla |
+|-------|-------|
+| `items` | Al menos uno. Si una misma `variant_id` aparece en varias líneas, las cantidades se suman |
+| `items[].quantity` | `> 0`. Acepta fracción solo si la unidad de la variante es fraccionable |
+| `payments` | Al menos uno. No se puede repetir `payment_method_id` |
+| `payments[].amount` | `> 0`. La suma tiene que ser igual al total exacto de la venta |
+
+**201**
+```json
+{
+  "id": "6b3f266c-fe3e-4510-81ce-15632a039ca4",
+  "timestamp": "2026-12-03T22:13:37.512345",
+  "total_amount": "17800.00",
+  "items": [
+    { "variant_id": 1, "quantity": "0.350", "price_at_sale": "8000.00", "subtotal": "2800.00" },
+    { "variant_id": 2, "quantity": "1.000", "price_at_sale": "15000.00", "subtotal": "15000.00" }
+  ],
+  "payments": [
+    { "payment_method_id": 1, "amount": "7800.00" },
+    { "payment_method_id": 4, "amount": "10000.00" }
+  ]
+}
+```
+
+| Código | Cuándo |
+|--------|--------|
+| 404 | `variant_id` o `payment_method_id` inexistente |
+| 409 | No hay caja abierta |
+| 422 | Carrito vacío, cantidad inválida o fraccionaria en unidad discreta, stock insuficiente, variante dada de baja, medio de pago deshabilitado, medio repetido, suma de pagos distinta del total, o número mal formado |
+
+> **Cálculo del total en el frontend:** el subtotal de cada línea es `price × quantity` redondeado a centavos (HALF_UP), y el total es la suma de esos subtotales. Para que los pagos cuadren, el frontend tiene que replicar exactamente ese redondeo.
+
+### GET `/api/sales?date=YYYY-MM-DD`
+Devuelve las ventas del día, de la más reciente a la más antigua, incluidas las anuladas.
+
+**200**
+```json
+[
+  {
+    "id": "6b3f266c-fe3e-4510-81ce-15632a039ca4",
+    "timestamp": "2026-12-03T22:13:37.512345",
+    "total_amount": "17800.00",
+    "is_cancelled": false,
+    "cancelled_at": null,
+    "payments": [
+      { "payment_method_id": 1, "payment_method_name": "Efectivo", "amount": "7800.00" }
+    ],
+    "items": [
+      {
+        "variant_id": 1,
+        "product_name": "Queso cremoso",
+        "label": "Estándar",
+        "unit": "KG",
+        "quantity": "0.350",
+        "price_at_sale": "8000.00",
+        "subtotal": "2800.00"
+      }
+    ]
+  }
+]
+```
+**400**: formato de fecha inválido.
+
+---
+
+## 5. Caja — `/api/cash`
+
+| Método | Ruta | Auth | Descripción |
+|--------|------|------|-------------|
+| GET | `/api/cash/state` | auth | Estado de la caja abierta |
+| POST | `/api/cash/open` | auth | Abre una caja, o devuelve la que ya está abierta |
+| GET | `/api/cash/profit` | auth | Rentabilidad estimada de la caja abierta |
+| POST | `/api/cash/close` | auth | Cierra la caja abierta |
+| POST | `/api/cash/movements` | auth | Registra un ingreso o egreso manual |
+| GET | `/api/cash/movements/{cash_close_id}` | auth | Lista los movimientos manuales de una caja |
+| GET | `/api/cash/history?start=&end=` | auth | Historial de cajas |
+
+Reglas de cálculo:
+- **Totales:** se calculan desde los pagos, **sin contar las ventas anuladas**.
+- **Efectivo esperado:** `opening_amount + total cobrado con CASH + movements_total`. Solo el medio con código `CASH` suma al efectivo esperado.
+- **Totales por medio:** `totals_by_payment_method` incluye todos los medios activos (con `"0.00"` si no tuvieron ventas) y también los inactivos que sí tuvieron ventas en la caja.
+
+### GET `/api/cash/state`
+**200**: devuelve un [`CashStateResponse`](#cashstateresponse). Si no hay caja abierta, devuelve `is_open: false`, `id: null`, `totals_by_payment_method: []` y los montos en `"0.00"`.
+
+### POST `/api/cash/open`
+Abre la caja a nombre del usuario de la sesión. Si ya hay una caja abierta, la devuelve sin cambios e ignora `opening_amount`.
+
+**Request**
+```json
+{ "opening_amount": "1000.00" }
+```
+**200**: `CashStateResponse`.
+**400**: monto negativo.
+
+### GET `/api/cash/profit`
+**200**: si no hay caja abierta, todo en cero.
+```json
+{
+  "total_revenue": "17800.00",
+  "total_cost_estimate": "9750.00",
+  "gross_profit": "8050.00",
+  "margin_percent": "45.22",
+  "total_sales_count": 1
+}
+```
+- `total_revenue` es la suma de `sales.total_amount`.
+- `total_cost_estimate` es la suma de `cost_at_sale × quantity`.
+- Ninguno de los dos cuenta las ventas anuladas.
+
+### POST `/api/cash/close`
+Bloquea la caja (las ventas en curso terminan antes de cerrar) y calcula la rentabilidad en el servidor.
+
+**Request**
+```json
+{ "closing_amount": "8600.00" }
+```
+**200**
+```json
+{
+  "id": 1,
+  "closed_at": "2026-12-03T23:00:00",
+  "closing_amount": "8600.00",
+  "totals_by_payment_method": [
+    { "code": "CASH", "name": "Efectivo", "total": "7800.00" },
+    { "code": "DEBIT", "name": "Débito", "total": "0.00" }
+  ],
+  "total_sales": "17800.00",
+  "expected_cash": "8600.00",
+  "cash_difference": "0.00",
+  "gross_profit": "8050.00",
+  "total_cost_estimate": "9750.00",
+  "margin_percent": "45.22",
+  "total_sales_count": 1
+}
+```
+`cash_difference` es `closing_amount − expected_cash`: positivo significa sobrante y negativo, faltante.
+
+**409**: no hay caja abierta.
+**400**: monto negativo.
+
+### POST `/api/cash/movements`
+**Request**: monto positivo para un ingreso, negativo para un egreso. No puede ser cero.
+```json
+{ "cash_close_id": 1, "amount": "-500.00", "description": "Pago a proveedor" }
+```
+**200**
+```json
+{ "id": 3, "cash_close_id": 1, "amount": "-500.00", "description": "Pago a proveedor", "created_at": "2026-12-03T15:20:00" }
+```
+
+| Código | Cuándo |
+|--------|--------|
+| 400 | Monto cero o descripción vacía |
+| 404 | La caja no existe |
+| 409 | La caja está cerrada |
+
+### GET `/api/cash/movements/{cash_close_id}`
+**200**: lista de movimientos con el mismo formato que la respuesta del POST, ordenados por fecha ascendente.
+
+### GET `/api/cash/history?start=YYYY-MM-DD&end=YYYY-MM-DD`
+Devuelve las cajas **abiertas** dentro del rango (ambos extremos incluidos), de la más reciente a la más antigua.
+
+**200**
+```json
+[
+  {
+    "id": 1,
+    "user_id": 1,
+    "opened_at": "2026-12-03T08:00:00",
+    "closed_at": "2026-12-03T23:00:00",
+    "is_open": false,
+    "opening_amount": "1000.00",
+    "closing_amount": "8600.00",
+    "totals_by_payment_method": [ { "code": "CASH", "name": "Efectivo", "total": "7800.00" } ],
+    "movements_total": "-200.00",
+    "total_sales": "17800.00",
+    "expected_cash": "8600.00",
+    "cash_difference": "0.00",
+    "gross_profit": "8050.00",
+    "total_cost_estimate": "9750.00",
+    "margin_percent": "45.22"
+  }
+]
+```
+- Si la caja sigue abierta, `closing_amount`, `cash_difference`, `gross_profit`, `total_cost_estimate` y `margin_percent` vienen en `null`.
+- **400**: fecha inválida, o `start` posterior a `end`.
+
+---
+
+## 6. Administración — catálogo
+
+| Método | Ruta | Auth | Descripción |
+|--------|------|------|-------------|
+| GET | `/api/products?include_inactive=false` | auth | Lista productos con sus variantes |
+| GET | `/api/products/low-stock` | auth | Lista variantes activas con `stock <= min_stock` |
+| GET | `/api/products/{product_id}` | auth | Devuelve un producto con todas sus variantes |
+| POST | `/api/products` | admin | Da de alta un producto con sus variantes |
+| PUT | `/api/products/{product_id}` | admin | Edita la ficha del producto |
+| DELETE | `/api/products/{product_id}` | admin | Da de baja el producto y todas sus variantes |
+| POST | `/api/products/{product_id}/variants` | admin | Agrega una variante |
+| PUT | `/api/variants/{variant_id}` | admin | Edita una variante (sin stock) |
+| DELETE | `/api/variants/{variant_id}` | admin | Da de baja una variante |
+
+### GET `/api/products`
+**200**: `ProductResponse[]`, ordenado por nombre.
+```json
+[
+  {
+    "id": 2,
+    "name": "Remera básica",
+    "category_id": null,
+    "is_active": true,
+    "variants": [
+      {
+        "id": 2, "product_id": 2, "label": "Talle M", "barcode": "300001", "unit": "UN",
+        "current_cost": "8000.00", "margin_percent": "87.5000", "current_price": "15000.00",
+        "stock": "5.000", "min_stock": "0.000", "is_low_stock": false, "is_active": true
+      }
+    ]
+  }
+]
+```
+`variants` incluye también las variantes dadas de baja (`is_active: false`).
+
+### GET `/api/products/low-stock`
+**200**: `VariantResponse[]`.
+
+### GET `/api/products/{product_id}`
+**200**: `ProductResponse`.
+**404**: el producto no existe.
+
+### POST `/api/products`
+**Request**
+```json
+{
+  "name": "Remera básica",
+  "category_id": 1,
+  "variants": [
+    { "label": "Talle M", "barcode": "300001", "unit": "UN", "current_cost": "8000", "final_price": "15000", "initial_stock": "5" },
+    { "label": "Talle L", "barcode": "300002", "unit": "UN", "current_cost": "8000", "margin_percent": "80", "min_stock": "2" }
+  ]
+}
+```
+
+| Campo de variante | Tipo | Default | Regla |
+|-------------------|------|---------|-------|
+| `current_cost` | string | (obligatorio) | `>= 0` |
+| `margin_percent` | string | `"30"` | `>= 0`. Se ignora si viene `final_price` |
+| `final_price` | string \| null | `null` | Si viene, el servidor calcula el margen a partir de él (4 decimales) |
+| `label` | string | `"Estándar"` | Máximo 150 caracteres |
+| `barcode` | string \| null | `null` | Único entre todas las variantes. Máximo 50 caracteres |
+| `unit` | string | `"UN"` | Se pasa a mayúsculas. Máximo 10 caracteres |
+| `min_stock` | string | `"0"` | `>= 0` |
+| `initial_stock` | string | `"0"` | `>= 0`. Se registra como movimiento `RESTOCK` ("Stock inicial") |
+
+**201**: `ProductResponse`.
+**400**: nombre vacío, código de barras duplicado, categoría inexistente, o cantidad fraccionaria en una unidad discreta.
+
+### PUT `/api/products/{product_id}`
+Todos los campos son opcionales.
+```json
+{ "name": "Remera básica algodón", "category_id": 3, "clear_category": false }
+```
+`clear_category: true` deja el producto sin categoría y tiene prioridad sobre `category_id`.
+
+**200**: `ProductResponse`.
+**404**: el producto no existe.
+**400**: nombre vacío o categoría inexistente.
+
+### DELETE `/api/products/{product_id}`
+Da de baja el producto y todas sus variantes (`is_active = false`).
+**204** · **404**
+
+### POST `/api/products/{product_id}/variants`
+**Request**: el mismo formato que un elemento de `variants` en el alta de producto.
+**201**: [`VariantAdminResponse`](#variantadminresponse).
+**404**: el producto no existe.
+**400**: datos inválidos o código de barras duplicado.
+
+### PUT `/api/variants/{variant_id}`
+Todos los campos son opcionales. **El stock no se edita acá**: para eso está [`stock-movements`](#7-administración--stock).
+```json
+{
+  "label": "Talle M",
+  "barcode": "300001",
+  "clear_barcode": false,
+  "unit": "UN",
+  "current_cost": "8500",
+  "margin_percent": "80",
+  "final_price": null,
+  "min_stock": "2",
+  "is_active": true
+}
+```
+- `clear_barcode: true` elimina el código de barras.
+- `final_price` tiene prioridad sobre `margin_percent` y se calcula con el costo nuevo, si viene en el mismo request.
+- Si cambia `current_cost`, el servidor registra el cambio en `price_history`.
+- Cambiar a una unidad discreta es un **400** si el stock o el stock mínimo actuales son fraccionarios.
+
+**200**: `VariantAdminResponse`.
+**404**: la variante no existe.
+**400**: datos inválidos o código de barras duplicado.
+
+### DELETE `/api/variants/{variant_id}`
+Da de baja la variante. Si era la última variante activa del producto, también da de baja el producto.
+**204** · **404**
+
+---
+
+## 7. Administración — stock
+
+| Método | Ruta | Auth | Descripción |
+|--------|------|------|-------------|
+| GET | `/api/variants/{variant_id}/stock-movements?limit=200` | auth | Historial de movimientos de stock |
+| POST | `/api/variants/{variant_id}/stock-movements` | admin | Registra una reposición o un ajuste |
+
+Tipos de movimiento:
+
+| `movement_type` | Signo | Quién lo genera |
+|-----------------|-------|-----------------|
+| `SALE` | − | `POST /api/sales` |
+| `SALE_CANCEL` | + | `DELETE /api/sales/{id}` |
+| `RESTOCK` | + | Stock inicial, o una reposición manual |
+| `ADJUSTMENT` | ± | Ajuste manual o importación de lista de precios |
+
+### GET `/api/variants/{variant_id}/stock-movements`
+| Query | Tipo | Default | Rango |
+|-------|------|---------|-------|
+| `limit` | int | 200 | 1–1000 |
+
+**200**: lista de movimientos, del más reciente al más antiguo.
+```json
+[
+  { "id": 4, "variant_id": 1, "movement_type": "SALE_CANCEL", "quantity_delta": "0.350", "note": "Anulación venta 6b3f…", "created_at": "2026-12-03T22:20:00" },
+  { "id": 3, "variant_id": 1, "movement_type": "ADJUSTMENT", "quantity_delta": "-0.150", "note": "merma", "created_at": "2026-12-03T22:15:00" }
+]
+```
+
+### POST `/api/variants/{variant_id}/stock-movements`
+Hay que enviar **exactamente uno** de estos dos campos: `quantity_delta` o `target_stock`.
+
+**Reposición** (sumar 12 unidades):
+```json
+{ "movement_type": "RESTOCK", "quantity_delta": "12", "note": "Compra proveedor X" }
+```
+**Ajuste por diferencia:**
+```json
+{ "movement_type": "ADJUSTMENT", "quantity_delta": "-1", "note": "Rotura" }
+```
+**Ajuste a stock final** (inventario físico): el servidor calcula el delta.
+```json
+{ "movement_type": "ADJUSTMENT", "target_stock": "10", "note": "Conteo de inventario" }
+```
+
+| Regla | Error |
+|-------|-------|
+| `movement_type` tiene que ser `RESTOCK` o `ADJUSTMENT` | 400 |
+| `RESTOCK` solo acepta un `quantity_delta` positivo | 400 |
+| `target_stock` solo se acepta con `ADJUSTMENT` | 400 |
+| El stock final no puede quedar negativo | 400 |
+| `target_stock` igual al stock actual | 400 |
+| Fracción en una unidad discreta | 400 |
+| La variante no existe | 404 |
+
+**201**
+```json
+{ "id": 5, "variant_id": 1, "movement_type": "ADJUSTMENT", "quantity_delta": "-0.150", "note": "Conteo de inventario", "created_at": "2026-12-03T22:15:00" }
+```
+
+---
+
+## 8. Administración — categorías
+
+| Método | Ruta | Auth | Descripción |
+|--------|------|------|-------------|
+| GET | `/api/categories?include_inactive=false` | auth | Lista categorías ordenadas por nombre |
+| POST | `/api/categories` | admin | Crea una categoría |
+| PUT | `/api/categories/{category_id}` | admin | Renombra una categoría |
+| DELETE | `/api/categories/{category_id}` | admin | Da de baja una categoría |
+
+**Request (POST / PUT)**
+```json
+{ "name": "Bebidas" }
+```
+**Response (GET elemento / POST 201 / PUT 200)**
+```json
+{ "id": 2, "name": "Bebidas", "is_active": true }
+```
+- **400**: nombre vacío o de más de 100 caracteres.
+- **Nombre duplicado:** la base tiene `UNIQUE`, pero hoy el error no se traduce a 400 y se ve como un error de servidor.
+- **PUT reactiva:** también deja la categoría en `is_active = true`.
+- **DELETE:** responde **204**. Los productos conservan su `category_id`.
+
+---
+
+## 9. Administración — medios de pago
+
+| Método | Ruta | Auth | Descripción |
+|--------|------|------|-------------|
+| GET | `/api/payment-methods` | auth | Ver [sección 4](#get-apipayment-methods) |
+| POST | `/api/payment-methods` | admin | Crea un medio de pago |
+| PUT | `/api/payment-methods/{id}` | admin | Renombra un medio, o lo habilita o deshabilita |
+
+### POST `/api/payment-methods`
+```json
+{ "code": "qr_mp", "name": "QR Mercado Pago", "is_active": true }
+```
+- `code` se pasa a mayúsculas. Tiene entre 1 y 30 caracteres `[A-Z0-9_]`, es único y **no se puede modificar**.
+- `CASH` está reservado para el efectivo: es el único medio que suma al efectivo esperado del arqueo.
+
+**201**
+```json
+{ "id": 4, "code": "QR_MP", "name": "QR Mercado Pago", "is_active": true }
+```
+**400**: código inválido o duplicado, o nombre vacío.
+
+### PUT `/api/payment-methods/{id}`
+```json
+{ "name": "QR", "is_active": false }
+```
+**200**: mismo formato que la respuesta del POST.
+**404**: el medio no existe.
+**400**: nombre vacío o de más de 80 caracteres.
+
+Un medio deshabilitado no se puede usar en ventas nuevas (422), pero sigue apareciendo en el historial.
+
+---
+
+## 10. Administración — ventas y usuarios
+
+| Método | Ruta | Auth | Descripción |
+|--------|------|------|-------------|
+| DELETE | `/api/sales/{sale_id}` | admin | Anula una venta |
+| GET | `/api/users` | admin | Lista los usuarios activos |
+
+### DELETE `/api/sales/{sale_id}`
+- Marca la venta como anulada (`is_cancelled = true`, `cancelled_at = ahora`).
+- Repone el stock con movimientos `SALE_CANCEL`.
+- La venta deja de contar en los totales por medio de pago de su caja y en `/api/cash/profit`.
+- Si la caja ya estaba cerrada, `gross_profit` y `total_cost_estimate` del historial **no** se recalculan: son los valores guardados al cerrar.
+
+| Código | Cuándo |
+|--------|--------|
+| 204 | Venta anulada |
+| 400 | UUID inválido |
+| 404 | La venta no existe |
+| 409 | La venta ya estaba anulada |
+
+### GET `/api/users`
+**200**
+```json
+[ { "id": 1, "name": "Administrador", "role": "admin", "is_active": true } ]
+```
+
+---
+
+## 11. Importación masiva — `/api/import`
+
+| Método | Ruta | Auth | Descripción |
+|--------|------|------|-------------|
+| POST | `/api/import/preview` | admin | Vista previa del archivo (columnas y primeras 100 filas) |
+| POST | `/api/import` | admin | Inicia la importación en segundo plano |
+| GET | `/api/import/status` | admin | Estado de la importación en curso o de la última |
+
+Formatos aceptados: `.csv` (UTF-8), `.xlsx` y `.xls`.
+
+### POST `/api/import/preview` (multipart)
+| Campo | Tipo |
+|-------|------|
+| `file` | archivo |
+
+**200**
+```json
+{ "columns": ["EAN", "Descripcion", "Costo"], "preview": [ { "EAN": "779...", "Descripcion": "…", "Costo": "1.250,50" } ], "total_rows": 5000 }
+```
+**400**: extensión no soportada o archivo ilegible.
+
+### POST `/api/import` (multipart)
+| Campo | Tipo | Descripción |
+|-------|------|-------------|
+| `file` | archivo | Lista de precios |
+| `column_mapping` | string (JSON) | `{campo_destino: columna_del_archivo}` |
+| `global_margin` | string, opcional | Margen % que se aplica a todas las filas |
+
+Campos destino de `column_mapping`:
+
+| Campo | Obligatorio | Descripción |
+|-------|-------------|-------------|
+| `barcode` | sí | Clave del upsert |
+| `name` | sí | Nombre del producto (solo se usa en altas) |
+| `net_cost` | sí | Costo. Acepta formato argentino (`1.250,50`) o inglés (`1250.50`) |
+| `margin_percent` | no | Si falta y no se envía `global_margin`, se usa 30 |
+| `category` | no | Nombre de la categoría. Se resuelve contra las categorías activas sin distinguir mayúsculas |
+| `stock` | no | Stock **objetivo**. Si viene vacío, no se modifica |
+| `min_stock` | no | Si viene vacío, no se modifica |
+| `unit` | no | Unidad, solo para altas. Default `UN` |
+| `label` | no | Presentación, solo para altas. Default `"Estándar"` |
+
+Para ignorar una columna, el valor puede ser `"(sin asignar)"` o `"(ignorar)"`.
+
+Comportamiento por fila:
+- **Código nuevo:** crea el producto con una variante. El stock inicial se registra como `RESTOCK`.
+- **Código existente:**
+  - Actualiza costo, margen, stock mínimo y categoría.
+  - Si cambia el costo, registra el cambio en `price_history`.
+  - Si viene `stock`, la diferencia se registra como `ADJUSTMENT` ("Importación de lista de precios").
+- **Códigos repetidos en el archivo:** gana la última fila.
+- Todo el lote se confirma en una sola transacción: si falla, no se aplica nada.
+
+**202**
+```json
+{ "detail": "Importación iniciada.", "filename": "lista.xlsx" }
+```
+**409**: ya hay una importación en curso.
+**400**: archivo, `column_mapping` o `global_margin` inválidos.
+
+### GET `/api/import/status`
+**200**
+```json
+{ "state": "done", "inserted": 120, "updated": 4300, "skipped": 580, "error_count": 3, "error_message": null }
+```
+- `state` puede ser `idle`, `running`, `done` o `error`.
+- El estado se guarda en la memoria del proceso: con varios workers (`POS_WORKERS > 1`), cada uno ve el suyo.
+
+---
+
+## 12. Tipos compartidos
+
+### VariantResponse
+Es la variante tal como la usa el POS.
+
+| Campo | Tipo | Descripción |
+|-------|------|-------------|
+| `variant_id` | int | Id que se envía en `POST /api/sales` |
+| `product_id` | int | Producto padre |
+| `product_name` | string | Nombre del producto |
+| `display_name` | string | Nombre del producto, más `" — " + label` si la variante no es `"Estándar"` |
+| `label` | string | Presentación |
+| `barcode` | string \| null | |
+| `unit` | string | `UN`, `KG`, `LT`, … |
+| `current_price` | string | Precio de venta por unidad de medida |
+| `stock` | string | 3 decimales |
+| `is_low_stock` | bool | `stock <= min_stock` |
+| `category_id` | int \| null | |
+
+### VariantAdminResponse
+| Campo | Tipo |
+|-------|------|
+| `id`, `product_id` | int |
+| `label`, `unit` | string |
+| `barcode` | string \| null |
+| `current_cost`, `current_price` | string (2 decimales) |
+| `margin_percent` | string (4 decimales) |
+| `stock`, `min_stock` | string (3 decimales) |
+| `is_low_stock`, `is_active` | bool |
+
+### ProductResponse
+| Campo | Tipo |
+|-------|------|
+| `id` | int |
+| `name` | string |
+| `category_id` | int \| null |
+| `is_active` | bool |
+| `variants` | `VariantAdminResponse[]` |
+
+### CashStateResponse
+| Campo | Tipo | Descripción |
+|-------|------|-------------|
+| `id` | int \| null | `null` si no hay caja abierta |
+| `is_open` | bool | |
+| `user_id` | int \| null | Usuario que abrió la caja |
+| `opened_at` | string \| null | |
+| `opening_amount` | string | |
+| `totals_by_payment_method` | `{code, name, total}[]` | Totales cobrados, sin ventas anuladas |
+| `movements_total` | string | Suma neta de ingresos y egresos manuales |
+| `total_sales` | string | Suma de todos los medios |
+| `expected_cash` | string | Apertura + CASH + movimientos |
+
+---
+
+## 13. Flujo típico de una caja
+
+```
+GET  /api/auth/users                       → pantalla de login
+POST /api/auth/login {user_id, pin}        → cookie de sesión
+GET  /api/settings                         → la UI se adapta a business_mode
+GET  /api/cash/state                       → ¿caja abierta?
+POST /api/cash/open {opening_amount}       → si no lo estaba
+GET  /api/payment-methods                  → botones de cobro
+
+loop por cada venta:
+  GET  /api/products/barcode/{code}        → lector de barras
+  GET  /api/products/search?q=             → búsqueda manual
+  (el frontend arma el carrito y calcula el total y el vuelto)
+  POST /api/sales {items, payments}        → 201 / 409 / 422
+
+POST /api/cash/movements                   → ingresos y egresos durante el turno
+GET  /api/cash/profit                      → resumen previo al cierre
+POST /api/cash/close {closing_amount}      → arqueo
+POST /api/auth/logout
+```
