@@ -1,7 +1,7 @@
-"""Caso de uso: obtener el arqueo abierto o abrir uno nuevo.
+"""Caso de uso: obtener la caja abierta o abrir una nueva.
 
-Si ya existe un arqueo abierto, lo retorna sin modificarlo.
-Si no hay ninguno, crea uno nuevo con el monto inicial indicado.
+Si ya existe una sesión abierta, la retorna sin modificarla. Si no, abre
+una nueva a nombre del usuario autenticado.
 """
 
 from __future__ import annotations
@@ -14,34 +14,24 @@ from src.domain.ports.cash_repository import CashCloseRepository
 
 
 class GetOrOpenCashClose:
-    """Retorna el arqueo actualmente abierto, o abre uno nuevo.
-
-    Garantiza que siempre exista exactamente un arqueo abierto.
-    Si ya hay uno, lo retorna. Si no, crea uno con el ``opening_amount``
-    provisto (por defecto 0).
+    """Retorna la sesión de caja abierta o abre una nueva.
 
     Args:
-        cash_repo: Repositorio de arqueos de caja.
-
-    Examples:
-        >>> uc = GetOrOpenCashClose(repo)
-        >>> close = uc.execute(opening_amount=Decimal("5000.00"))
-        >>> close.is_open
-        True
+        cash_repo: Repositorio de sesiones de caja.
     """
 
     def __init__(self, cash_repo: CashCloseRepository) -> None:
         self._cash_repo = cash_repo
 
-    def execute(self, opening_amount: Decimal = Decimal("0.00")) -> CashClose:
-        """Retorna el arqueo abierto o crea uno nuevo.
+    def execute(self, user_id: int, opening_amount: Decimal = Decimal("0.00")) -> CashClose:
+        """Retorna la sesión abierta o crea una.
 
         Args:
-            opening_amount: Fondo inicial de caja, solo usado si se crea
-                            un arqueo nuevo. Ignorado si ya hay uno abierto.
+            user_id: Usuario que abre y opera la caja.
+            opening_amount: Fondo inicial (solo si se abre una nueva).
 
         Returns:
-            CashClose con ``is_open == True``.
+            CashClose abierta.
 
         Raises:
             ValueError: Si ``opening_amount`` es negativo.
@@ -49,8 +39,8 @@ class GetOrOpenCashClose:
         existing = self._cash_repo.get_open()
         if existing is not None:
             return existing
-
         new_close = CashClose(
+            user_id=user_id,
             opened_at=datetime.now(),
             opening_amount=opening_amount,
         )

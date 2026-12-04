@@ -3,7 +3,12 @@
 Todas las tablas se definen aquí como objetos ``Table``. El mapeo imperativo
 entre estas tablas y las entidades de dominio vive en ``mappings.py``.
 
-Referencia del esquema: doc/aspectos-tecnicos.md (sección "Diseño de Base de Datos").
+Esquema genérico multi-rubro: el catálogo se compone de ``products`` (ficha)
+y ``product_variants`` (SKU vendible con unidad, costo, margen y stock). Las
+ventas se cobran con uno o más ``payment_methods`` vía ``sale_payments`` y
+toda variación de stock queda auditada en ``stock_movements``.
+
+Referencia: doc/aspectos-tecnicos.md (sección "Diseño de Base de Datos").
 """
 
 from __future__ import annotations
@@ -23,13 +28,46 @@ from sqlalchemy import (
     Table,
 )
 
-from src.domain.models.sale import PaymentMethod
+from src.domain.models.stock_movement import MovementType
+from src.domain.models.store_settings import BusinessMode
 from src.domain.models.user import UserRole
 
 metadata = MetaData()
 
+
+def _values(enum_cls) -> list[str]:
+    """Valores persistidos de un Enum (``.value``, no ``.name``).
+
+    Args:
+        enum_cls: Clase Enum.
+
+    Returns:
+        Lista de valores.
+    """
+    return [e.value for e in enum_cls]
+
+
+MONEY = Numeric(12, 2)
+QUANTITY = Numeric(12, 3)
+
 # ---------------------------------------------------------------------------
-# users — Operadores del sistema POS (autenticación por PIN)
+# store_settings — Configuración global (fila única id=1)
+# ---------------------------------------------------------------------------
+store_settings_table = Table(
+    "store_settings",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=False),
+    Column(
+        "business_mode",
+        SAEnum(BusinessMode, values_callable=_values, name="business_mode_enum"),
+        nullable=False,
+        server_default=BusinessMode.SIMPLE.value,
+    ),
+    Column("updated_at", DateTime, nullable=False),
+)
+
+# ---------------------------------------------------------------------------
+# users — Operadores del sistema (autenticación por PIN)
 # ---------------------------------------------------------------------------
 users_table = Table(
     "users",
@@ -38,11 +76,7 @@ users_table = Table(
     Column("name", String(100), nullable=False),
     Column(
         "role",
-        SAEnum(
-            UserRole,
-            values_callable=lambda x: [e.value for e in x],
-            name="user_role_enum",
-        ),
+        SAEnum(UserRole, values_callable=_values, name="user_role_enum"),
         nullable=False,
     ),
     # Hash bcrypt de 60 caracteres. Nunca almacenar el PIN en texto plano.
@@ -51,111 +85,132 @@ users_table = Table(
 )
 
 # ---------------------------------------------------------------------------
-# categories — Categorías de productos (ej: Golosinas, Bebidas)
+# categories — Categorías del catálogo
 # ---------------------------------------------------------------------------
 categories_table = Table(
     "categories",
     metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("name", String(100), nullable=False, unique=True),
-    Index("ix_categories_name", "name"),
+    Column("is_active", Boolean, nullable=False, server_default="1"),
 )
 
 # ---------------------------------------------------------------------------
-# products — Catálogo de productos del kiosco
+# products — Ficha de catálogo (el FULLTEXT sobre name se crea en la migración)
 # ---------------------------------------------------------------------------
 products_table = Table(
     "products",
     metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
-    Column("barcode", String(50), nullable=False, unique=True),
     Column("name", String(250), nullable=False),
-    Column("current_cost", Numeric(12, 2), nullable=False),
-    Column("margin_percent", Numeric(15, 4), nullable=False),
-    Column("stock", Integer, nullable=False, server_default="0"),
-    Column("min_stock", Integer, nullable=False, server_default="0"),
     Column(
         "category_id",
         Integer,
         ForeignKey("categories.id", ondelete="SET NULL"),
         nullable=True,
     ),
-    # Índice explícito en barcode para búsqueda O(log n) por EAN-13.
-    # El FullText index en 'name' se agrega en la migración Alembic con DDL
-    # específico de MariaDB: CREATE FULLTEXT INDEX ix_products_name ON products(name)
-    Index("ix_products_barcode", "barcode"),
+    Column("is_active", Boolean, nullable=False, server_default="1"),
 )
 
 # ---------------------------------------------------------------------------
-# cash_closes — Arqueo de caja diario
+# product_variants — Presentación vendible (SKU)
 # ---------------------------------------------------------------------------
-cash_closes_table = Table(
-    "cash_closes",
+product_variants_table = Table(
+    "product_variants",
     metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
-    Column("opened_at", DateTime, nullable=False),
-    Column("closed_at", DateTime, nullable=True),
-    Column("opening_amount", Numeric(12, 2), nullable=False),
-    Column("closing_amount", Numeric(12, 2), nullable=True),
-    Column("total_sales_cash", Numeric(12, 2), nullable=False, server_default="0.00"),
-    Column("total_sales_debit", Numeric(12, 2), nullable=False, server_default="0.00"),
-    Column(
-        "total_sales_transfer", Numeric(12, 2), nullable=False, server_default="0.00"
-    ),
-    Column("gross_profit_estimate", Numeric(12, 2), nullable=True),
-    Column("total_cost_estimate", Numeric(12, 2), nullable=True),
-)
-
-# ---------------------------------------------------------------------------
-# sales — Cabecera de venta
-#
-# Nota: la columna total_amount se persiste como snapshot para consultas
-# analíticas (ej: suma del día sin cargar ítems). El dominio la calcula
-# dinámicamente desde sale_items; el repositorio la materializa al guardar.
-# ---------------------------------------------------------------------------
-sales_table = Table(
-    "sales",
-    metadata,
-    Column("id", CHAR(36), primary_key=True),  # UUID almacenado como string
-    Column("timestamp", DateTime, nullable=False),
-    Column("total_amount", Numeric(12, 2), nullable=False),
-    Column(
-        "payment_method",
-        SAEnum(*[e.value for e in PaymentMethod], name="payment_method_enum"),
-        nullable=False,
-    ),
-    Column(
-        "cash_close_id",
-        Integer,
-        ForeignKey("cash_closes.id", ondelete="SET NULL"),
-        nullable=True,
-    ),
-    Column("is_cancelled", Boolean, nullable=False, server_default="0"),
-    Column("cancelled_at", DateTime, nullable=True),
-)
-
-# ---------------------------------------------------------------------------
-# sale_items — Ítems de venta (price_at_sale es inmutable)
-# ---------------------------------------------------------------------------
-sale_items_table = Table(
-    "sale_items",
-    metadata,
-    Column("id", Integer, primary_key=True, autoincrement=True),
-    Column(
-        "sale_id",
-        CHAR(36),
-        ForeignKey("sales.id", ondelete="CASCADE"),
-        nullable=False,
-    ),
     Column(
         "product_id",
         Integer,
         ForeignKey("products.id", ondelete="RESTRICT"),
         nullable=False,
     ),
-    Column("quantity", Integer, nullable=False),
-    # Crítico: precio en el momento exacto de la venta. Nunca se recalcula.
-    Column("price_at_sale", Numeric(12, 2), nullable=False),
+    Column("label", String(150), nullable=False, server_default="Estándar"),
+    Column("barcode", String(50), nullable=True, unique=True),
+    Column("unit", String(10), nullable=False, server_default="UN"),
+    Column("current_cost", MONEY, nullable=False),
+    Column("margin_percent", Numeric(15, 4), nullable=False),
+    Column("stock", QUANTITY, nullable=False, server_default="0.000"),
+    Column("min_stock", QUANTITY, nullable=False, server_default="0.000"),
+    Column("is_active", Boolean, nullable=False, server_default="1"),
+    Index("ix_product_variants_product_id", "product_id"),
+)
+
+# ---------------------------------------------------------------------------
+# price_history — Historial de cambios de costo por variante
+# ---------------------------------------------------------------------------
+price_history_table = Table(
+    "price_history",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column(
+        "variant_id",
+        Integer,
+        ForeignKey("product_variants.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("old_cost", MONEY, nullable=False),
+    Column("new_cost", MONEY, nullable=False),
+    Column("updated_at", DateTime, nullable=False),
+    Index("ix_price_history_variant_id", "variant_id"),
+)
+
+# ---------------------------------------------------------------------------
+# stock_movements — Auditoría de variaciones de stock
+# ---------------------------------------------------------------------------
+stock_movements_table = Table(
+    "stock_movements",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column(
+        "variant_id",
+        Integer,
+        ForeignKey("product_variants.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column(
+        "movement_type",
+        SAEnum(MovementType, values_callable=_values, name="movement_type_enum"),
+        nullable=False,
+    ),
+    Column("quantity_delta", QUANTITY, nullable=False),
+    Column("note", String(250), nullable=True),
+    Column("created_at", DateTime, nullable=False),
+    Index("ix_stock_movements_variant_id", "variant_id"),
+)
+
+# ---------------------------------------------------------------------------
+# payment_methods — Medios de pago configurables
+# ---------------------------------------------------------------------------
+payment_methods_table = Table(
+    "payment_methods",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("code", String(30), nullable=False, unique=True),
+    Column("name", String(80), nullable=False),
+    Column("is_active", Boolean, nullable=False, server_default="1"),
+)
+
+# ---------------------------------------------------------------------------
+# cash_closes — Sesión/arqueo de caja
+# ---------------------------------------------------------------------------
+cash_closes_table = Table(
+    "cash_closes",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column(
+        "user_id",
+        Integer,
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("opened_at", DateTime, nullable=False),
+    Column("closed_at", DateTime, nullable=True),
+    Column("opening_amount", MONEY, nullable=False),
+    Column("closing_amount", MONEY, nullable=True),
+    Column("gross_profit_estimate", MONEY, nullable=True),
+    Column("total_cost_estimate", MONEY, nullable=True),
+    Index("ix_cash_closes_user_id", "user_id"),
 )
 
 # ---------------------------------------------------------------------------
@@ -168,30 +223,80 @@ cash_movements_table = Table(
     Column(
         "cash_close_id",
         Integer,
-        ForeignKey("cash_closes.id", ondelete="CASCADE"),
+        ForeignKey("cash_closes.id", ondelete="RESTRICT"),
         nullable=False,
     ),
-    Column("amount", Numeric(12, 2), nullable=False),
-    Column("description", String(250), nullable=False, server_default=""),
+    Column("amount", MONEY, nullable=False),
+    Column("description", String(250), nullable=False),
     Column("created_at", DateTime, nullable=False),
     Index("ix_cash_movements_cash_close_id", "cash_close_id"),
 )
 
 # ---------------------------------------------------------------------------
-# price_history — Historial de cambios de costo (radar de inflación)
+# sales — Cabecera de venta (total_amount es snapshot)
 # ---------------------------------------------------------------------------
-price_history_table = Table(
-    "price_history",
+sales_table = Table(
+    "sales",
+    metadata,
+    Column("id", CHAR(36), primary_key=True),
+    Column(
+        "cash_close_id",
+        Integer,
+        ForeignKey("cash_closes.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("timestamp", DateTime, nullable=False),
+    Column("total_amount", MONEY, nullable=False),
+    Column("is_cancelled", Boolean, nullable=False, server_default="0"),
+    Column("cancelled_at", DateTime, nullable=True),
+    Index("ix_sales_timestamp", "timestamp"),
+    Index("ix_sales_cash_close_id", "cash_close_id"),
+)
+
+# ---------------------------------------------------------------------------
+# sale_payments — Cobro de la venta por medio de pago
+# ---------------------------------------------------------------------------
+sale_payments_table = Table(
+    "sale_payments",
     metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column(
-        "product_id",
-        Integer,
-        ForeignKey("products.id", ondelete="CASCADE"),
+        "sale_id",
+        CHAR(36),
+        ForeignKey("sales.id", ondelete="RESTRICT"),
         nullable=False,
     ),
-    Column("old_cost", Numeric(12, 2), nullable=False),
-    Column("new_cost", Numeric(12, 2), nullable=False),
-    Column("updated_at", DateTime, nullable=False),
-    Index("ix_price_history_product_id", "product_id"),
+    Column(
+        "payment_method_id",
+        Integer,
+        ForeignKey("payment_methods.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("amount", MONEY, nullable=False),
+    Index("ix_sale_payments_sale_id", "sale_id"),
+)
+
+# ---------------------------------------------------------------------------
+# sale_items — Ítems de venta (price_at_sale y cost_at_sale inmutables)
+# ---------------------------------------------------------------------------
+sale_items_table = Table(
+    "sale_items",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column(
+        "sale_id",
+        CHAR(36),
+        ForeignKey("sales.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column(
+        "variant_id",
+        Integer,
+        ForeignKey("product_variants.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("quantity", QUANTITY, nullable=False),
+    Column("price_at_sale", MONEY, nullable=False),
+    Column("cost_at_sale", MONEY, nullable=False),
+    Index("ix_sale_items_sale_id", "sale_id"),
 )

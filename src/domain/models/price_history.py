@@ -1,6 +1,6 @@
 """Entidad de dominio PriceHistory.
 
-Registro inmutable de cambios de costo de un producto.
+Registro inmutable de cambios de costo de una variante de producto.
 Vital para analizar rentabilidad histórica ante la inflación en Argentina.
 """
 
@@ -16,10 +16,10 @@ from .price import Price
 
 @dataclass(frozen=True)
 class PriceHistory:
-    """Registro inmutable de un cambio de costo de un producto.
+    """Registro inmutable de un cambio de costo de una variante.
 
     Attributes:
-        product_id: FK al producto afectado.
+        variant_id: FK a la variante afectada.
         old_cost: Costo anterior al cambio.
         new_cost: Costo nuevo tras el aumento/reducción.
         updated_at: Momento exacto del cambio de precio.
@@ -28,12 +28,12 @@ class PriceHistory:
     Examples:
         >>> from datetime import datetime
         >>> from decimal import Decimal
-        >>> ph = PriceHistory(product_id=1, old_cost=Decimal("200.00"), new_cost=Decimal("250.00"), updated_at=datetime.now())
+        >>> ph = PriceHistory(variant_id=1, old_cost=Decimal("200.00"), new_cost=Decimal("250.00"), updated_at=datetime.now())
         >>> ph.increase_percent
         Decimal('25.00')
     """
 
-    product_id: int
+    variant_id: int
     old_cost: Decimal
     new_cost: Decimal
     updated_at: datetime

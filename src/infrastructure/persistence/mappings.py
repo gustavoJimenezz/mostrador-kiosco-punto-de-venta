@@ -1,26 +1,37 @@
 """Mapeo imperativo (classical mapping) de entidades de dominio con SQLAlchemy 2.0.
 
-Vincula las clases Python del dominio con las tablas definidas en ``tables.py``
-sin que el dominio importe nada de SQLAlchemy. El mapeo se aplica externamente,
-preservando la pureza de las entidades de dominio.
+Vincula las clases Python del dominio con las tablas de ``tables.py`` sin que
+el dominio importe nada de SQLAlchemy.
 
-Entidades mapeadas en este módulo:
-- ``Product`` → ``products_table``
-- ``CashClose`` → ``cash_closes_table``
+Entidades mapeadas:
+- ``Product`` → ``products`` (+ relationship ``variants``)
+- ``ProductVariant`` → ``product_variants``
+- ``PaymentMethod`` → ``payment_methods``
+- ``StoreSettings`` → ``store_settings``
+- ``CashClose`` → ``cash_closes``
+- ``User`` → ``users``
 
-``Sale`` y ``SaleItem`` se persisten mediante Core SQL en los casos de uso
-(ver future ticket ProcessSale) dado que ``Sale.total_amount`` es un ``@property``
-calculado y ``SaleItem`` no expone ``sale_id`` como atributo de dominio.
+Ventas, ítems, pagos, movimientos de stock/caja, categorías e historial de
+precios se persisten con Core SQL en sus repositorios.
 """
 
 from __future__ import annotations
 
-from sqlalchemy.orm import registry
+from sqlalchemy.orm import registry, relationship
 
 from src.domain.models.cash_close import CashClose
-from src.domain.models.product import Product
+from src.domain.models.payment_method import PaymentMethod
+from src.domain.models.product import Product, ProductVariant
+from src.domain.models.store_settings import StoreSettings
 from src.domain.models.user import User
-from .tables import cash_closes_table, products_table, users_table
+from .tables import (
+    cash_closes_table,
+    payment_methods_table,
+    product_variants_table,
+    products_table,
+    store_settings_table,
+    users_table,
+)
 
 mapper_registry = registry()
 
@@ -28,43 +39,33 @@ _mappings_configured: bool = False
 
 
 def configure_mappings() -> None:
-    """Aplica el mapeo imperativo entre entidades de dominio y tablas de DB.
+    """Aplica el mapeo imperativo entre entidades de dominio y tablas.
 
-    Debe invocarse UNA sola vez al arrancar la aplicación (en ``main.py``,
-    antes de crear cualquier repositorio). Es idempotente: llamadas repetidas
-    son ignoradas con seguridad.
-
-    Note:
-        SQLAlchemy instrumenta los atributos de las clases de dominio tras
-        esta llamada. Los atributos existentes (``Product.barcode``, etc.)
-        se convierten en ``InstrumentedAttribute``, habilitando las queries
-        ORM (``select(Product).where(Product.barcode == "...")``).
-
-    Examples:
-        >>> from src.infrastructure.persistence.mappings import configure_mappings
-        >>> configure_mappings()  # llamar una sola vez en main.py
+    Debe invocarse una sola vez al arrancar la aplicación, antes de crear
+    repositorios. Es idempotente.
     """
     global _mappings_configured
     if _mappings_configured:
         return
 
-    # Product: mapeo directo columna↔atributo por coincidencia de nombres.
-    # SQLAlchemy asigna 'id' tras flush/commit (autoincrement).
+    mapper_registry.map_imperatively(ProductVariant, product_variants_table)
+
     mapper_registry.map_imperatively(
         Product,
         products_table,
+        properties={
+            "variants": relationship(
+                ProductVariant,
+                order_by=product_variants_table.c.id,
+                cascade="save-update, merge",
+                lazy="selectin",
+            ),
+        },
     )
 
-    # CashClose: ídem. Todos los atributos coinciden con las columnas de la tabla.
-    mapper_registry.map_imperatively(
-        CashClose,
-        cash_closes_table,
-    )
-
-    # User: mapeo directo. El atributo 'role' se almacena como string enum en DB.
-    mapper_registry.map_imperatively(
-        User,
-        users_table,
-    )
+    mapper_registry.map_imperatively(PaymentMethod, payment_methods_table)
+    mapper_registry.map_imperatively(StoreSettings, store_settings_table)
+    mapper_registry.map_imperatively(CashClose, cash_closes_table)
+    mapper_registry.map_imperatively(User, users_table)
 
     _mappings_configured = True

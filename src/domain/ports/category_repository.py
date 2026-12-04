@@ -45,8 +45,11 @@ class CategoryRepository(Protocol):
         """
         ...
 
-    def list_all(self) -> list[Category]:
-        """Retorna todas las categorías persistidas.
+    def list_all(self, include_inactive: bool = False) -> list[Category]:
+        """Retorna las categorías persistidas (por defecto, solo activas).
+
+        Args:
+            include_inactive: Si True, incluye las dadas de baja.
 
         Returns:
             Lista de categorías (puede ser vacía).
@@ -54,10 +57,7 @@ class CategoryRepository(Protocol):
         ...
 
     def delete(self, category_id: int) -> None:
-        """Elimina una categoría por su ID.
-
-        Los productos asociados quedan con ``category_id = NULL``
-        (restricción ON DELETE SET NULL en la tabla ``products``).
+        """Da de baja una categoría (soft delete).
 
         Args:
             category_id: PK de la categoría a eliminar.

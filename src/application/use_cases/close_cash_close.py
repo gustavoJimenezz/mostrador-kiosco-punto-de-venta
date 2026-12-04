@@ -1,62 +1,69 @@
-"""Caso de uso: cerrar el arqueo de caja activo.
+"""Caso de uso: cerrar la sesión de caja activa.
 
-Registra la hora de cierre y el monto físico contado por el cajero.
-Solo puede cerrarse el arqueo que está actualmente abierto.
+Bloquea la sesión abierta (las ventas en curso terminan antes y quedan
+incluidas), calcula la rentabilidad con ``cost_at_sale`` y registra el
+efectivo contado.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from typing import Optional
 
-from src.domain.models.cash_close import CashClose
-from src.domain.ports.cash_repository import CashCloseRepository
+from src.application.use_cases.errors import NoOpenCashCloseError
+from src.domain.models.cash_close import CashCloseSummary
+from src.domain.ports.cash_repository import CashCloseRepository, CashReportRepository
+
+
+@dataclass(frozen=True)
+class CloseCashResult:
+    """Resultado del cierre.
+
+    Attributes:
+        summary: Resumen de la sesión cerrada.
+        profit: Datos de rentabilidad (ver ``CashReportRepository.get_profit_data``).
+    """
+
+    summary: CashCloseSummary
+    profit: dict
 
 
 class CloseCashClose:
-    """Cierra el arqueo de caja actualmente abierto.
+    """Cierra la sesión de caja abierta.
 
     Args:
-        cash_repo: Repositorio de arqueos de caja.
-
-    Examples:
-        >>> uc = CloseCashClose(repo)
-        >>> closed = uc.execute(closing_amount=Decimal("15000.00"))
-        >>> closed.is_open
-        False
+        cash_repo: Repositorio de sesiones de caja.
+        report_repo: Repositorio de reportes (totales y rentabilidad).
     """
 
-    def __init__(self, cash_repo: CashCloseRepository) -> None:
+    def __init__(self, cash_repo: CashCloseRepository, report_repo: CashReportRepository) -> None:
         self._cash_repo = cash_repo
+        self._report_repo = report_repo
 
-    def execute(
-        self,
-        closing_amount: Decimal,
-        gross_profit_estimate: Optional[Decimal] = None,
-        total_cost_estimate: Optional[Decimal] = None,
-    ) -> CashClose:
-        """Cierra el arqueo abierto registrando el monto físico contado.
+    def execute(self, closing_amount: Decimal) -> CloseCashResult:
+        """Cierra la sesión abierta.
 
         Args:
-            closing_amount: Dinero contado físicamente al cerrar la caja.
-            gross_profit_estimate: Ganancia bruta estimada del período (opcional).
-            total_cost_estimate: Costo de mercadería vendida estimado (opcional).
+            closing_amount: Efectivo contado físicamente.
 
         Returns:
-            CashClose cerrado y persistido.
+            CloseCashResult con el resumen y la rentabilidad.
 
         Raises:
-            ValueError: Si no hay ningún arqueo abierto o el monto es negativo.
+            NoOpenCashCloseError: Si no hay sesión abierta.
+            ValueError: Si el monto es negativo.
         """
-        cash_close = self._cash_repo.get_open()
+        cash_close = self._cash_repo.get_open(lock=True)
         if cash_close is None:
-            raise ValueError("No hay ningún arqueo de caja abierto para cerrar.")
+            raise NoOpenCashCloseError("No hay ninguna caja abierta para cerrar.")
 
+        profit = self._report_repo.get_profit_data(cash_close.id)
         cash_close.close(
             closed_at=datetime.now(),
             closing_amount=closing_amount,
+            gross_profit_estimate=profit["gross_profit"],
+            total_cost_estimate=profit["total_cost_estimate"],
         )
-        cash_close.gross_profit_estimate = gross_profit_estimate
-        cash_close.total_cost_estimate = total_cost_estimate
-        return self._cash_repo.save(cash_close)
+        saved = self._cash_repo.save(cash_close)
+        return CloseCashResult(summary=self._report_repo.get_summary(saved), profit=profit)

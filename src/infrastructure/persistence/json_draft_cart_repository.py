@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 
@@ -33,19 +34,19 @@ class JsonDraftCartRepository:
         """
         self._path: Path = path or (Path.home() / ".kiosco_pos" / "draft_cart.json")
 
-    def save(self, cart: dict[int, int]) -> None:
+    def save(self, cart: dict[int, Decimal]) -> None:
         """Persiste el carrito en el archivo JSON de forma atómica.
 
         Si el directorio padre no existe, lo crea. La escritura usa un archivo
         temporal en el mismo directorio para garantizar atomicidad.
 
         Args:
-            cart: Diccionario ``{product_id: quantity}``.
+            cart: Diccionario ``{variant_id: quantity}`` (cantidad Decimal).
         """
         self._path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Convertir claves a string (JSON solo admite strings como claves)
-        data = {str(pid): qty for pid, qty in cart.items()}
+        # Claves y cantidades como string: JSON no admite claves int ni Decimal.
+        data = {str(vid): str(qty) for vid, qty in cart.items()}
 
         tmp_path = self._path.with_suffix(".tmp")
         try:
@@ -56,11 +57,11 @@ class JsonDraftCartRepository:
             tmp_path.unlink(missing_ok=True)
             raise
 
-    def load(self) -> dict[int, int]:
+    def load(self) -> dict[int, Decimal]:
         """Carga el borrador desde el archivo JSON.
 
         Returns:
-            Diccionario ``{product_id: quantity}``. Retorna ``{}`` si el
+            Diccionario ``{variant_id: quantity}``. Retorna ``{}`` si el
             archivo no existe o tiene formato inválido.
         """
         if not self._path.exists():
@@ -68,8 +69,9 @@ class JsonDraftCartRepository:
 
         try:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
-            return {int(pid): int(qty) for pid, qty in raw.items() if int(qty) > 0}
-        except (json.JSONDecodeError, ValueError, KeyError):
+            cart = {int(vid): Decimal(str(qty)) for vid, qty in raw.items()}
+            return {vid: qty for vid, qty in cart.items() if qty > 0}
+        except (json.JSONDecodeError, ValueError, KeyError, InvalidOperation, AttributeError):
             # Archivo corrupto: tratar como sin borrador
             return {}
 

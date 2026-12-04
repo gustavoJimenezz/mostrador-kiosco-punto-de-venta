@@ -1,121 +1,139 @@
 """Caso de uso: procesar una venta de forma atómica.
 
-Regla crítica de negocio: descuento de stock + registro de venta ocurren
-en una sola transacción DB. O todo, o nada.
-
-El caso de uso valida las reglas de negocio (caja abierta, stock suficiente,
-carrito no vacío) y delega la persistencia atómica al SaleRepository.
+Regla crítica: registro de venta (cabecera, ítems, pagos) + descuento de stock
++ movimientos de stock ocurren en una sola transacción (delegada al
+``SaleRepository``). El precio y el costo de cada ítem los fija el servidor.
 """
 
 from __future__ import annotations
 
-from src.domain.models.product import Product
-from src.domain.models.sale import PaymentMethod, Sale, SaleItem
+from dataclasses import dataclass
+from decimal import Decimal
+
+from src.application.use_cases.errors import NoOpenCashCloseError, NotFoundError
+from src.domain.models.sale import Sale, SaleItem, SalePayment
 from src.domain.ports.cash_repository import CashCloseRepository
-from src.domain.ports.product_repository import ProductRepository
+from src.domain.ports.payment_method_repository import PaymentMethodRepository
+from src.domain.ports.product_repository import VariantRepository
 from src.domain.ports.sale_repository import SaleRepository
 
+__all__ = ["NoOpenCashCloseError", "PaymentLine", "ProcessSale", "SaleLine"]
 
-class NoOpenCashCloseError(ValueError):
-    """No hay un arqueo de caja abierto: no se puede registrar la venta."""
+
+@dataclass(frozen=True)
+class SaleLine:
+    """Línea solicitada por el cliente (sin precio).
+
+    Attributes:
+        variant_id: Variante a vender.
+        quantity: Cantidad (Decimal; fraccionaria si la unidad lo admite).
+    """
+
+    variant_id: int
+    quantity: Decimal
+
+
+@dataclass(frozen=True)
+class PaymentLine:
+    """Pago solicitado por el cliente.
+
+    Attributes:
+        payment_method_id: Medio de pago.
+        amount: Monto cobrado con ese medio.
+    """
+
+    payment_method_id: int
+    amount: Decimal
 
 
 class ProcessSale:
-    """Caso de uso: crea y persiste una venta de forma atómica.
-
-    Responsabilidades:
-        - Validar que el carrito no esté vacío.
-        - Validar que haya un arqueo de caja abierto y vincular la venta a él.
-          El arqueo lo determina el servidor; nunca se acepta desde el cliente.
-        - Validar stock suficiente para cada ítem.
-        - Construir las entidades Sale y SaleItem con price_at_sale correcto
-          (snapshot del precio actual, inmutable tras la venta).
-        - Delegar la persistencia atómica al SaleRepository.
+    """Crea y persiste una venta con uno o más medios de pago.
 
     Args:
-        sale_repo: Puerto de persistencia de ventas (atómico).
-        product_repo: Puerto de acceso a productos (para validaciones futuras).
-        cash_repo: Puerto de arqueos de caja (para obtener el arqueo abierto).
-
-    Examples:
-        >>> uc = ProcessSale(sale_repo, product_repo, cash_repo)
-        >>> sale = uc.execute(cart, PaymentMethod.CASH)
-        >>> sale.total_amount.amount
-        Decimal('337.50')
+        sale_repo: Persistencia atómica de ventas.
+        variant_repo: Consulta de variantes (con bloqueo de fila).
+        payment_method_repo: Medios de pago configurados.
+        cash_repo: Sesiones de caja (para obtener la abierta).
     """
 
     def __init__(
         self,
         sale_repo: SaleRepository,
-        product_repo: ProductRepository,
+        variant_repo: VariantRepository,
+        payment_method_repo: PaymentMethodRepository,
         cash_repo: CashCloseRepository,
     ) -> None:
-        """Inicializa el caso de uso con los repositorios inyectados.
-
-        Args:
-            sale_repo: Implementación de SaleRepository (transacción atómica).
-            product_repo: Implementación de ProductRepository.
-            cash_repo: Implementación de CashCloseRepository.
-        """
         self._sale_repo = sale_repo
-        self._product_repo = product_repo
+        self._variant_repo = variant_repo
+        self._payment_method_repo = payment_method_repo
         self._cash_repo = cash_repo
 
-    def execute(
-        self,
-        cart: dict[int, tuple[Product, int]],
-        payment_method: PaymentMethod,
-    ) -> Sale:
-        """Procesa y persiste una venta completa.
-
-        El price_at_sale de cada SaleItem se toma del precio de venta
-        calculado en el momento de la llamada (product.current_price).
-        Este valor es inmutable: nunca se recalcula retroactivamente.
+    def execute(self, lines: list[SaleLine], payments: list[PaymentLine]) -> Sale:
+        """Valida y persiste la venta.
 
         Args:
-            cart: Diccionario ``{product_id: (Product, quantity)}`` con
-                  los ítems a vender.
-            payment_method: Método de pago seleccionado por el cajero.
+            lines: Ítems solicitados (las líneas repetidas de una variante se suman).
+            payments: Pagos; su suma debe igualar el total.
 
         Returns:
-            Sale persistida con los ítems, price_at_sale registrado y
-            vinculada al arqueo de caja abierto.
+            Venta persistida.
 
         Raises:
-            ValueError: Si el carrito está vacío o hay stock insuficiente
-                        para algún producto.
-            NoOpenCashCloseError: Si no hay un arqueo de caja abierto.
+            ValueError: Carrito vacío, cantidad inválida para la unidad, stock
+                insuficiente, medio de pago inactivo o pagos que no cuadran.
+            NotFoundError: Variante o medio de pago inexistente.
+            NoOpenCashCloseError: No hay caja abierta.
         """
-        if not cart:
+        if not lines:
             raise ValueError("No se puede procesar una venta con carrito vacío.")
 
-        # Bloquea el arqueo hasta el commit: un cierre concurrente espera a
-        # que esta venta termine (y queda incluida en sus totales).
+        # Bloquea la caja hasta el commit: un cierre concurrente espera.
         cash_close = self._cash_repo.get_open(lock=True)
         if cash_close is None:
             raise NoOpenCashCloseError(
                 "No hay una caja abierta. Abrí la caja antes de registrar ventas."
             )
 
-        for product, quantity in cart.values():
-            if product.stock < quantity:
+        requested: dict[int, Decimal] = {}
+        for line in lines:
+            requested[line.variant_id] = requested.get(line.variant_id, Decimal("0")) + line.quantity
+
+        items: list[SaleItem] = []
+        # Orden por id para bloquear filas siempre en el mismo orden (evita deadlocks).
+        for variant_id in sorted(requested):
+            view = self._variant_repo.get_by_id(variant_id, lock=True)
+            if view is None:
+                raise NotFoundError(f"Variante id={variant_id} no encontrada.")
+            variant = view.variant
+            if not variant.is_active:
+                raise ValueError(f"'{view.display_name}' está dado de baja.")
+            quantity = variant.validate_quantity(requested[variant_id])
+            if variant.stock < quantity:
                 raise ValueError(
-                    f"Stock insuficiente para '{product.name}': "
-                    f"disponible={product.stock}, requerido={quantity}"
+                    f"Stock insuficiente para '{view.display_name}': "
+                    f"disponible={variant.stock}, requerido={quantity}"
                 )
-
-        items = [
-            SaleItem(
-                product_id=product.id,
-                quantity=quantity,
-                price_at_sale=product.current_price.amount,
+            items.append(
+                SaleItem(
+                    variant_id=variant_id,
+                    quantity=quantity,
+                    price_at_sale=variant.current_price.amount,
+                    cost_at_sale=variant.current_cost,
+                )
             )
-            for product, quantity in cart.values()
-        ]
 
-        sale = Sale(
-            payment_method=payment_method,
-            items=items,
-            cash_close_id=cash_close.id,
-        )
+        sale_payments: list[SalePayment] = []
+        for payment in payments:
+            method = self._payment_method_repo.get_by_id(payment.payment_method_id)
+            if method is None:
+                raise NotFoundError(
+                    f"Medio de pago id={payment.payment_method_id} no encontrado."
+                )
+            if not method.is_active:
+                raise ValueError(f"El medio de pago '{method.name}' está deshabilitado.")
+            sale_payments.append(
+                SalePayment(payment_method_id=method.id, amount=payment.amount)
+            )
+
+        sale = Sale(cash_close_id=cash_close.id, items=items, payments=sale_payments)
         return self._sale_repo.save(sale)

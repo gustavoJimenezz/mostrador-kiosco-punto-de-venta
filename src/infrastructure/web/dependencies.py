@@ -11,8 +11,18 @@ from typing import Generator
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
+from src.infrastructure.persistence.mariadb_payment_method_repository import (
+    MariadbPaymentMethodRepository,
+)
 from src.infrastructure.persistence.mariadb_product_repository import (
     MariadbProductRepository,
+    MariadbVariantRepository,
+)
+from src.infrastructure.persistence.mariadb_stock_movement_repository import (
+    MariadbStockMovementRepository,
+)
+from src.infrastructure.persistence.mariadb_store_settings_repository import (
+    MariadbStoreSettingsRepository,
 )
 from src.infrastructure.persistence.mariadb_cash_repository import (
     MariadbCashRepository,
@@ -98,6 +108,32 @@ def require_admin(auth: dict = Depends(require_auth)) -> dict:
 def get_product_repo(session: Session = Depends(get_session)) -> MariadbProductRepository:
     """Provee el repositorio de productos para la sesión actual."""
     return MariadbProductRepository(session)
+
+
+def get_variant_repo(session: Session = Depends(get_session)) -> MariadbVariantRepository:
+    """Provee el repositorio de variantes vendibles."""
+    return MariadbVariantRepository(session)
+
+
+def get_payment_method_repo(
+    session: Session = Depends(get_session),
+) -> MariadbPaymentMethodRepository:
+    """Provee el repositorio de medios de pago."""
+    return MariadbPaymentMethodRepository(session)
+
+
+def get_stock_movement_repo(
+    session: Session = Depends(get_session),
+) -> MariadbStockMovementRepository:
+    """Provee el repositorio de movimientos de stock."""
+    return MariadbStockMovementRepository(session)
+
+
+def get_store_settings_repo(
+    session: Session = Depends(get_session),
+) -> MariadbStoreSettingsRepository:
+    """Provee el repositorio de configuración del negocio."""
+    return MariadbStoreSettingsRepository(session)
 
 
 def get_cash_repo(session: Session = Depends(get_session)) -> MariadbCashRepository:

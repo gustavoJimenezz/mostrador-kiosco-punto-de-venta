@@ -1,48 +1,33 @@
-"""Caso de uso: obtener un producto por su código de barras.
-
-Encapsula la búsqueda por EAN-13 (u otro código) delegando al
-ProductRepository sin exponer detalles de infraestructura.
-"""
+"""Caso de uso: obtener una variante vendible por su código de barras."""
 
 from __future__ import annotations
 
 from typing import Optional
 
-from src.domain.models.product import Product
-from src.domain.ports.product_repository import ProductRepository
+from src.domain.ports.product_repository import VariantRepository, VariantView
 
 
 class GetProductByCode:
-    """Caso de uso: busca un producto por su código de barras.
+    """Busca una variante activa por código de barras.
 
     Args:
-        product_repo: Repositorio de productos (ProductRepository protocol).
-
-    Examples:
-        >>> repo = InMemoryProductRepository()
-        >>> uc = GetProductByCode(repo)
-        >>> product = uc.execute("7790895000115")  # None si no existe en el catálogo
+        variant_repo: Repositorio de variantes.
     """
 
-    def __init__(self, product_repo: ProductRepository) -> None:
-        """Inicializa el caso de uso con el repositorio inyectado.
+    def __init__(self, variant_repo: VariantRepository) -> None:
+        self._repo = variant_repo
+
+    def execute(self, barcode: str) -> Optional[VariantView]:
+        """Busca la variante.
 
         Args:
-            product_repo: Implementación de ProductRepository a usar.
-        """
-        self._repo = product_repo
-
-    def execute(self, barcode: str) -> Optional[Product]:
-        """Busca un producto por su código de barras.
-
-        Args:
-            barcode: Código EAN-13 u otro código del producto.
+            barcode: Código de barras.
 
         Returns:
-            Product si se encuentra en el catálogo, None si no existe.
+            VariantView o None si no existe.
 
         Raises:
-            ValueError: Si el barcode está vacío o contiene solo espacios.
+            ValueError: Si el código está vacío.
         """
         if not barcode or not barcode.strip():
             raise ValueError("El código de barras no puede estar vacío.")

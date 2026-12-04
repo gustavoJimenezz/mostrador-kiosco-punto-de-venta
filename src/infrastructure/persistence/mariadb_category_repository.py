@@ -49,7 +49,7 @@ class MariaDbCategoryRepository:
         row = self._session.execute(stmt).first()
         if row is None:
             return None
-        return Category(name=row.name, id=row.id)
+        return Category(name=row.name, is_active=bool(row.is_active), id=row.id)
 
     def save(self, category: Category) -> Category:
         """Persiste una categoría nueva (INSERT) o actualiza una existente (UPDATE).
@@ -63,36 +63,47 @@ class MariaDbCategoryRepository:
         """
         if category.id is None:
             result = self._session.execute(
-                categories_table.insert().values(name=category.name)
+                categories_table.insert().values(
+                    name=category.name, is_active=category.is_active
+                )
             )
             category.id = result.inserted_primary_key[0]
         else:
             self._session.execute(
                 categories_table.update()
                 .where(categories_table.c.id == category.id)
-                .values(name=category.name)
+                .values(name=category.name, is_active=category.is_active)
             )
         return category
 
-    def list_all(self) -> list[Category]:
-        """Retorna todas las categorías ordenadas por nombre.
+    def list_all(self, include_inactive: bool = False) -> list[Category]:
+        """Retorna las categorías ordenadas por nombre.
+
+        Args:
+            include_inactive: Si True, incluye las dadas de baja.
 
         Returns:
             Lista de ``Category`` (puede ser vacía).
         """
         stmt = select(categories_table).order_by(categories_table.c.name)
+        if not include_inactive:
+            stmt = stmt.where(categories_table.c.is_active.is_(True))
         rows = self._session.execute(stmt).all()
-        return [Category(name=row.name, id=row.id) for row in rows]
+        return [
+            Category(name=row.name, is_active=bool(row.is_active), id=row.id)
+            for row in rows
+        ]
 
     def delete(self, category_id: int) -> None:
-        """Elimina una categoría por su ID.
+        """Da de baja una categoría (soft delete: ``is_active = 0``).
 
-        Los productos asociados quedan con ``category_id = NULL`` gracias a la
-        restricción ``ON DELETE SET NULL`` definida en la tabla ``products``.
+        Los productos conservan la referencia; la categoría deja de listarse.
 
         Args:
-            category_id: PK de la categoría a eliminar.
+            category_id: PK de la categoría.
         """
         self._session.execute(
-            categories_table.delete().where(categories_table.c.id == category_id)
+            categories_table.update()
+            .where(categories_table.c.id == category_id)
+            .values(is_active=False)
         )

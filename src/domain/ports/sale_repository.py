@@ -1,46 +1,54 @@
-"""Puerto de salida: contrato de persistencia atómica para ventas.
+"""Puerto de salida: persistencia atómica de ventas.
 
-Define la interfaz que el adaptador MariaDB debe implementar para
-persistir ventas garantizando atomicidad: INSERT sale + sale_items
-+ UPDATE stock en una sola transacción.
-
-El dominio solo conoce este Protocol; nunca importa SQLAlchemy ni MariaDB.
+La implementación garantiza que, en una sola transacción, se inserten
+cabecera, ítems y pagos, se descuente el stock de cada variante y se
+registren los movimientos de stock correspondientes.
 """
 
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable
+from typing import Optional, Protocol, runtime_checkable
+from uuid import UUID
 
 from src.domain.models.sale import Sale
 
 
 @runtime_checkable
 class SaleRepository(Protocol):
-    """Puerto de salida para persistencia atómica de ventas.
-
-    La implementación garantiza que INSERT de sale, sale_items y
-    UPDATE de stock ocurran en una sola transacción DB.
-
-    Examples:
-        >>> class MockSaleRepo:
-        ...     def save(self, sale: Sale) -> Sale: ...
-        >>> isinstance(MockSaleRepo(), SaleRepository)
-        True
-    """
+    """Puerto de escritura de ventas (atómico)."""
 
     def save(self, sale: Sale) -> Sale:
-        """Persiste la venta (sale + sale_items) y descuenta el stock.
-
-        La atomicidad es responsabilidad del adaptador de infraestructura.
+        """Persiste la venta completa y descuenta stock (una transacción).
 
         Args:
-            sale: Entidad Sale con sus ítems completamente formados
-                  (product_id, quantity, price_at_sale ya asignados).
+            sale: Venta con ítems y pagos ya validados.
 
         Returns:
-            Sale persistida con IDs asignados por la DB.
+            Venta persistida.
 
         Raises:
-            Exception: Si la transacción falla. El adaptador debe hacer rollback.
+            Exception: Si la transacción falla (rollback completo).
+        """
+        ...
+
+    def get_by_id(self, sale_id: UUID) -> Optional[Sale]:
+        """Carga una venta con ítems y pagos.
+
+        Args:
+            sale_id: UUID de la venta.
+
+        Returns:
+            Sale o None si no existe.
+        """
+        ...
+
+    def cancel(self, sale_id: UUID) -> None:
+        """Anula la venta, repone stock y registra movimientos SALE_CANCEL.
+
+        Args:
+            sale_id: UUID de la venta.
+
+        Raises:
+            ValueError: Si la venta no existe o ya está anulada.
         """
         ...

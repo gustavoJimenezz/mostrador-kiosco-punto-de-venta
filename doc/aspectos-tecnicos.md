@@ -1,16 +1,16 @@
 Arquitectura y Estructura de Directorios
 
 Topología de despliegue (v2.0 — Web)
-El POS es una aplicación web que corre en un servidor central. Cada caja (PC del kiosco) es un navegador que se conecta a ese servidor; no se instala nada en las cajas.
+El POS es una aplicación web que corre en un servidor central. Cada caja (PC del local) es un navegador que se conecta a ese servidor; no se instala nada en las cajas.
 
   [Caja 1: navegador] ─┐
   [Caja 2: navegador] ─┼──► FastAPI (uvicorn, N workers) ──► MariaDB (única base de datos)
   [Admin: navegador]  ─┘
 
 - Única base de datos: MariaDB. No hay base local en las cajas, ni SQLite, ni sincronización de fin de día: todas las cajas leen y escriben sobre la misma base en tiempo real.
-- La URL de conexión se define obligatoriamente en la variable de entorno DATABASE_URL (formato mysql+pymysql://user:pass@host:3306/kiosco_pos). Si falta o no apunta a MariaDB, la aplicación no arranca.
+- La URL de conexión se define obligatoriamente en la variable de entorno DATABASE_URL (formato mysql+pymysql://user:pass@host:3306/<base>). Si falta o no apunta a MariaDB, la aplicación no arranca.
 - Dependencia de red: sin conexión al servidor la caja no puede operar. Mitigación recomendada: conexión de respaldo en el local (router con failover 4G). Un modo de contingencia offline (PWA) queda fuera del alcance actual.
-- Atomicidad: la venta (descuento de stock + registro de venta + movimiento de caja) se resuelve en una única transacción InnoDB en el servidor.
+- Atomicidad: la venta (cabecera + ítems + pagos + descuento de stock + movimientos de stock) se resuelve en una única transacción InnoDB en el servidor.
 - Desarrollo local: MariaDB vía docker-compose.yml.
 Utilizaremos Arquitectura Hexagonal (Ports & Adapters). El objetivo es que el "Cerebro" (Domain) esté protegido de los cambios externos (si mañana querés cambiar MariaDB por PostgreSQL o PySide6 por una Web App).
 
@@ -40,7 +40,7 @@ El concepto central es la Independencia. Imaginá que tu lógica de negocio (có
 
 Los 3 Componentes Clave:
 
-El Core (Dominio): Está en el centro. Aquí viven las reglas del kiosco. No sabe qué es una base de datos ni qué es una ventana. Es Python puro.
+El Core (Dominio): Está en el centro. Aquí viven las reglas del negocio. No sabe qué es una base de datos ni qué es una ventana. Es Python puro.
 
 Los Puertos (Ports): Son "enchufes" o interfaces. El Core dice: "Yo necesito guardar una venta, no me importa cómo". Define una interfaz SaveSale().
 
@@ -50,108 +50,155 @@ Adaptador de Entrada: FastAPI recibe los requests del frontend React y "empuja" 
 
 Adaptador de Salida: SQLAlchemy recibe la orden de guardar y la escribe en MariaDB.
 
-Diseño de Base de Datos (Esquema Senior)
-Para un sistema POS que debe manejar historial de precios y stock crítico, estas son las columnas esenciales para cada tabla en MariaDB:
+Diseño de Base de Datos (esquema genérico multi-rubro)
+El POS no está atado a un rubro: el mismo esquema sirve para un kiosco, un almacén, una verdulería, una fiambrería, una ferretería o un local de indumentaria. La migración base es alembic/versions/0001_initial_generic_schema.py y la definición vive en src/infrastructure/persistence/tables.py.
 
-1. Tabla: products (El catálogo)
-Columna,Tipo,Descripción
-id,UUID / INT,Clave primaria.
-barcode,VARCHAR(50),Indexado. El código EAN-13 del producto.
-name,VARCHAR(250),FullText Index. Nombre para búsqueda rápida.
-category_id,INT,FK a categorías.
-current_cost,"DECIMAL(12,2)",Último costo de compra del proveedor.
-margin_percent,"DECIMAL(5,2)",Porcentaje de ganancia (ej: 35.00).
-current_price,"DECIMAL(12,2)",Precio de venta actual (calculado).
-min_stock,INT,Alerta de stock crítico.
+```mermaid
+erDiagram
+    store_settings {
+        int id PK
+        string business_mode "SIMPLE | VARIANTS | WEIGHTED"
+        datetime updated_at
+    }
+    users {
+        int id PK
+        string name
+        enum role
+        string pin_hash
+        boolean is_active
+    }
+    categories {
+        int id PK
+        string name UK
+        boolean is_active
+    }
+    products {
+        int id PK
+        string name "FULLTEXT"
+        int category_id FK
+        boolean is_active
+    }
+    product_variants {
+        int id PK
+        int product_id FK
+        string label
+        string barcode UK
+        string unit
+        decimal current_cost
+        decimal margin_percent
+        decimal stock
+        decimal min_stock
+        boolean is_active
+    }
+    price_history {
+        int id PK
+        int variant_id FK
+        decimal old_cost
+        decimal new_cost
+        datetime updated_at
+    }
+    stock_movements {
+        int id PK
+        int variant_id FK
+        enum movement_type
+        decimal quantity_delta
+        string note
+        datetime created_at
+    }
+    payment_methods {
+        int id PK
+        string code UK
+        string name
+        boolean is_active
+    }
+    cash_closes {
+        int id PK
+        int user_id FK
+        datetime opened_at
+        datetime closed_at
+        decimal opening_amount
+        decimal closing_amount
+        decimal gross_profit_estimate
+        decimal total_cost_estimate
+    }
+    cash_movements {
+        int id PK
+        int cash_close_id FK
+        decimal amount
+        string description
+        datetime created_at
+    }
+    sales {
+        char id PK
+        int cash_close_id FK
+        datetime timestamp
+        decimal total_amount
+        boolean is_cancelled
+        datetime cancelled_at
+    }
+    sale_payments {
+        int id PK
+        char sale_id FK
+        int payment_method_id FK
+        decimal amount
+    }
+    sale_items {
+        int id PK
+        char sale_id FK
+        int variant_id FK
+        decimal quantity
+        decimal price_at_sale
+        decimal cost_at_sale
+    }
 
-2. Tabla: price_history (El radar de inflación)
-Columna,Tipo,Descripción
-id,INT,PK.
-product_id,INT,FK a products.
-old_cost,"DECIMAL(12,2)",Costo anterior.
-new_cost,"DECIMAL(12,2)",Costo nuevo tras el aumento.
-updated_at,DATETIME,Fecha y hora exacta del cambio.
+    categories |o--o{ products : "clasifica"
+    products ||--|{ product_variants : "tiene presentaciones"
+    product_variants ||--o{ price_history : "registra cambios de costo"
+    product_variants ||--o{ stock_movements : "registra movimientos"
+    product_variants ||--o{ sale_items : "se vende en"
+    users ||--o{ cash_closes : "abre y opera"
+    cash_closes ||--o{ sales : "agrupa"
+    cash_closes ||--o{ cash_movements : "registra"
+    sales ||--|{ sale_items : "contiene"
+    sales ||--|{ sale_payments : "se cobra con"
+    payment_methods ||--o{ sale_payments : "aplica en"
+```
 
-3. Tabla: sales (Cabecera de Venta)
-Columna,Tipo,Descripción
-id,UUID,PK.
-timestamp,DATETIME,Momento de la venta.
-total_amount,"DECIMAL(12,2)",Suma total cobrada.
-payment_method,ENUM,"Efectivo, Débito, Transferencia."
-cash_close_id,INT,FK al Arqueo de Caja diario.
+Tipos: montos NUMERIC(12,2), margen NUMERIC(15,4), cantidades y stock NUMERIC(12,3). Todas las FK de historial son ON DELETE RESTRICT: nada se borra físicamente; productos, variantes, categorías y medios de pago se dan de baja con is_active = 0.
 
-4. Tabla: sale_items (Detalle de Venta)
-Columna,Tipo,Descripción
-id,INT,PK.
-sale_id,UUID,FK a sales.
-product_id,INT,FK a products.
-quantity,INT,Cantidad vendida.
-price_at_sale,"DECIMAL(12,2)",Crítico: El precio al que se vendió en ESE momento.
+Producto vs. variante
+- products es la ficha de catálogo (nombre, categoría). product_variants es lo que realmente se vende: código de barras, unidad, costo, margen y stock propios.
+- Todo producto tiene al menos una variante. En un kiosco es una sola, con label "Estándar"; en indumentaria hay una por talle o color; en una ferretería, una por medida.
+- El precio de venta no se persiste: es current_cost × (1 + margin_percent / 100), redondeado a centavos con ROUND_HALF_UP.
 
-Gemini ha dicho
-¡Excelente! Como Arquitecto, me encanta que quieras profundizar en el "Por qué" antes del "Cómo". Entender la Arquitectura Hexagonal es lo que diferencia a un programador de un Ingeniero de Software que construye sistemas que duran 10 años.
+Unidades y venta fraccionada
+- product_variants.unit define si la cantidad admite decimales: KG, GR, LT, ML, MT, CM y M2 sí; UN (y cualquier otra unidad) solo enteros.
+- La regla vive en el dominio (src/domain/models/unit.py) y se valida en ventas, ajustes e importaciones.
 
-⬢ ¿Qué es la Arquitectura Hexagonal (Ports & Adapters)?
-El concepto central es la Independencia. Imaginá que tu lógica de negocio (cómo calculás el precio de un alfajor con 15% de inflación) es un motor. La Arquitectura Hexagonal dice que ese motor debe funcionar igual si lo conectás a una carcasa de Windows (PySide6), a una página web (FastAPI) o si lo probás solo en un banco de pruebas (Unit Tests).
+business_mode (store_settings, fila única id = 1)
+Solo cambia la presentación del POS; el dominio siempre trabaja con variantes y cantidades decimales.
+- SIMPLE: una presentación por producto, oculta en la interfaz (kiosco, almacén).
+- VARIANTS: la interfaz muestra y permite elegir presentaciones (indumentaria, ferretería).
+- WEIGHTED: la interfaz prioriza el ingreso de peso o medida (verdulería, fiambrería).
 
-Los 3 Componentes Clave:
-El Core (Dominio): Está en el centro. Aquí viven las reglas del kiosco. No sabe qué es una base de datos ni qué es una ventana. Es Python puro.
+Medios de pago y pagos mixtos
+- payment_methods es configurable desde la administración. Se cargan por defecto CASH, DEBIT y TRANSFER.
+- El código CASH está reservado para el efectivo: es el único medio que suma al efectivo esperado del arqueo.
+- Una venta se puede cobrar con varios medios (sale_payments), sin repetir medio. La suma de los pagos tiene que ser exactamente igual a sales.total_amount; el vuelto lo calcula el frontend y no se guarda.
 
-Los Puertos (Ports): Son "enchufes" o interfaces. El Core dice: "Yo necesito guardar una venta, no me importa cómo". Define una interfaz SaveSale().
+Ventas
+- sale_items.price_at_sale y sale_items.cost_at_sale se fijan en el servidor al momento de vender y nunca se recalculan. La rentabilidad del arqueo se calcula con cost_at_sale.
+- Una venta se registra en una sola transacción: cabecera, ítems, pagos, descuento de stock y movimientos SALE. Las filas de las variantes se bloquean (FOR UPDATE, en orden de id) para evitar vender stock que no hay.
+- Anular una venta la marca is_cancelled, devuelve el stock con movimientos SALE_CANCEL y la saca de los totales del arqueo.
 
-Los Adaptadores (Adapters): Son los cables que conectan el mundo real a los puertos.
+Auditoría de stock (stock_movements)
+- Todo cambio de product_variants.stock genera un movimiento: SALE (−), SALE_CANCEL (+), RESTOCK (+) o ADJUSTMENT (±, con nota). Reemplaza a los motivos VENTA, COMPRA, ROTURA y AJUSTE de la versión anterior.
+- El stock no se edita directamente. El stock inicial de un alta se registra como RESTOCK; las correcciones de inventario y las importaciones, como ADJUSTMENT.
 
-Adaptador de Entrada: PySide6 captura el teclado y "empuja" datos al Core.
-
-Adaptador de Salida: SQLAlchemy recibe la orden de guardar y la escribe en MariaDB.
-
-¿Por qué te sirve para el Kiosco? Porque si mañana MariaDB se vuelve lenta con 50,000 productos, solo cambiás el Adaptador de Persistencia (por ejemplo a PostgreSQL) y no tocás ni una sola línea de código de tu lógica de ventas.
-
-🗄️ Diseño de Base de Datos (Esquema Senior)
-Para un sistema POS que debe manejar historial de precios y stock crítico, estas son las columnas esenciales para cada tabla en MariaDB:
-
-1. Tabla: products (El catálogo)
-Columna	Tipo	Descripción
-id	UUID / INT	Clave primaria.
-barcode	VARCHAR(50)	Indexado. El código EAN-13 del producto.
-name	VARCHAR(250)	FullText Index. Nombre para búsqueda rápida.
-category_id	INT	FK a categorías.
-current_cost	DECIMAL(12,2)	Último costo de compra del proveedor.
-margin_percent	DECIMAL(5,2)	Porcentaje de ganancia (ej: 35.00).
-current_price	DECIMAL(12,2)	Precio de venta actual (calculado).
-min_stock	INT	Alerta de stock crítico.
-
-2. Tabla: price_history (El radar de inflación)
-Columna	Tipo	Descripción
-id	INT	PK.
-product_id	INT	FK a products.
-old_cost	DECIMAL(12,2)	Costo anterior.
-new_cost	DECIMAL(12,2)	Costo nuevo tras el aumento.
-updated_at	DATETIME	Fecha y hora exacta del cambio.
-
-3. Tabla: sales (Cabecera de Venta)
-Columna	Tipo	Descripción
-id	UUID	PK.
-timestamp	DATETIME	Momento de la venta.
-total_amount	DECIMAL(12,2)	Suma total cobrada.
-payment_method	ENUM	Efectivo, Débito, Transferencia.
-cash_close_id	INT	FK al Arqueo de Caja diario.
-
-4. Tabla: sale_items (Detalle de Venta)
-Columna	Tipo	Descripción
-id	INT	PK.
-sale_id	UUID	FK a sales.
-product_id	INT	FK a products.
-quantity	INT	Cantidad vendida.
-price_at_sale	DECIMAL(12,2)	Crítico: El precio al que se vendió en ESE momento.
-
-5. Tabla: stock_movements (Auditoría de Stock)
-Columna,Tipo,Descripción
-id,INT,PK.
-product_id,INT,FK a products.
-quantity,INT,"Cantidad (positiva para compra, negativa para venta)."
-reason,VARCHAR(50),"""VENTA"", ""COMPRA"", ""ROTURA"", ""AJUSTE""."
-
+Sesión de caja (cash_closes)
+- Cada sesión guarda el usuario que la abrió (user_id).
+- Los totales por medio de pago no se acumulan en columnas: se calculan desde sale_payments (sin las ventas anuladas).
+- Efectivo esperado = apertura + cobros en CASH + movimientos manuales.
 
 
 Stack Tecnológico Completo:

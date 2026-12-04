@@ -28,6 +28,25 @@ if db_url:
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
+# Índices creados con DDL específico de MariaDB (no representables en metadata).
+_UNMANAGED_INDEXES = {"ix_products_name_fulltext"}
+
+
+def include_object(obj, name, type_, reflected, compare_to):
+    """Excluye de autogenerate/check los objetos gestionados fuera de metadata.
+
+    Args:
+        obj: Objeto de esquema.
+        name: Nombre del objeto.
+        type_: Tipo ("table", "index", ...).
+        reflected: True si proviene de la DB.
+        compare_to: Objeto equivalente en metadata (o None).
+
+    Returns:
+        False para el índice FULLTEXT de ``products.name``; True en otro caso.
+    """
+    return not (type_ == "index" and name in _UNMANAGED_INDEXES)
+
 
 def run_migrations_offline() -> None:
     """Ejecuta migraciones en modo 'offline' (sin conexión activa a la DB).
@@ -41,6 +60,7 @@ def run_migrations_offline() -> None:
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
         compare_type=True,
+        include_object=include_object,
     )
 
     with context.begin_transaction():
@@ -60,6 +80,7 @@ def run_migrations_online() -> None:
             connection=connection,
             target_metadata=target_metadata,
             compare_type=True,
+            include_object=include_object,
         )
 
         with context.begin_transaction():

@@ -1,41 +1,36 @@
-"""Caso de uso: listar cierres de caja por rango de fechas."""
+"""Caso de uso: listar sesiones de caja (con resumen) por rango de fechas."""
 
 from __future__ import annotations
 
 from datetime import date
 
-from src.domain.models.cash_close import CashClose
+from src.domain.models.cash_close import CashCloseSummary
+from src.domain.ports.cash_repository import CashReportRepository
 
 
 class ListCashCloses:
-    """Lista los arqueos de caja comprendidos en un rango de fechas.
+    """Lista las sesiones de caja abiertas dentro de un rango de fechas.
 
     Args:
-        repo: Repositorio que implementa ``list_by_date_range``.
-
-    Examples:
-        >>> uc = ListCashCloses(repo)
-        >>> closes = uc.execute(date(2026, 3, 1), date(2026, 3, 31))
+        report_repo: Repositorio de reportes de caja.
     """
 
-    def __init__(self, repo) -> None:
-        self._repo = repo
+    def __init__(self, report_repo: CashReportRepository) -> None:
+        self._repo = report_repo
 
-    def execute(self, start: date, end: date) -> list[CashClose]:
-        """Retorna los arqueos cuya apertura cae dentro del rango dado.
+    def execute(self, start: date, end: date) -> list[CashCloseSummary]:
+        """Retorna los resúmenes del rango.
 
         Args:
-            start: Fecha de inicio (inclusivo).
-            end: Fecha de fin (inclusivo).
+            start: Fecha inicial (inclusiva).
+            end: Fecha final (inclusiva).
 
         Returns:
-            Lista de CashClose ordenada por ``opened_at`` descendente.
+            Resúmenes ordenados por apertura descendente.
 
         Raises:
             ValueError: Si ``start`` es posterior a ``end``.
         """
         if start > end:
-            raise ValueError(
-                "La fecha de inicio no puede ser posterior a la fecha de fin."
-            )
-        return self._repo.list_by_date_range(start, end)
+            raise ValueError("La fecha de inicio no puede ser posterior a la fecha de fin.")
+        return self._repo.list_summaries(start, end)

@@ -16,6 +16,7 @@ class Category:
 
     Attributes:
         name: Nombre de la categoría (único, max 100 caracteres).
+        is_active: False si la categoría fue dada de baja (soft delete).
         id: Identificador único (asignado por la DB; None antes de persistir).
 
     Examples:
@@ -25,6 +26,7 @@ class Category:
     """
 
     name: str
+    is_active: bool = True
     id: Optional[int] = field(default=None, compare=False)
 
     def __post_init__(self) -> None:

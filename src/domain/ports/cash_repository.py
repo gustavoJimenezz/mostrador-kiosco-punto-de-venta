@@ -6,9 +6,10 @@ implementar para gestionar sesiones de caja y movimientos manuales.
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Optional, Protocol, runtime_checkable
 
-from src.domain.models.cash_close import CashClose
+from src.domain.models.cash_close import CashClose, CashCloseSummary
 from src.domain.models.cash_movement import CashMovement
 
 
@@ -83,5 +84,45 @@ class CashMovementRepository(Protocol):
 
         Returns:
             Lista de CashMovement ordenada por ``created_at`` ascendente.
+        """
+        ...
+
+
+@runtime_checkable
+class CashReportRepository(Protocol):
+    """Puerto de consulta para resúmenes y rentabilidad de sesiones de caja."""
+
+    def get_summary(self, cash_close: CashClose) -> CashCloseSummary:
+        """Calcula el resumen (totales por medio de pago y movimientos) de una sesión.
+
+        Args:
+            cash_close: Sesión de caja persistida.
+
+        Returns:
+            CashCloseSummary.
+        """
+        ...
+
+    def list_summaries(self, start: date, end: date) -> list[CashCloseSummary]:
+        """Resúmenes de las sesiones abiertas dentro del rango de fechas.
+
+        Args:
+            start: Fecha inicial (inclusiva).
+            end: Fecha final (inclusiva).
+
+        Returns:
+            Resúmenes ordenados por apertura descendente.
+        """
+        ...
+
+    def get_profit_data(self, cash_close_id: int) -> dict:
+        """Rentabilidad de la sesión según ``price_at_sale``/``cost_at_sale``.
+
+        Args:
+            cash_close_id: PK de la sesión.
+
+        Returns:
+            Dict con ``total_revenue``, ``total_cost_estimate``,
+            ``gross_profit``, ``margin_percent``, ``total_sales_count``.
         """
         ...

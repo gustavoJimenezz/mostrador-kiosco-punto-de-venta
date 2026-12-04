@@ -1,232 +1,324 @@
-"""Adaptador de infraestructura: implementación MariaDB del puerto ProductRepository.
+"""Adaptadores MariaDB del catálogo: ``ProductRepository`` y ``VariantRepository``.
 
-Implementa el protocolo ``ProductRepository`` del dominio usando SQLAlchemy 2.0
-con sesiones explícitas. La gestión del ciclo de vida de la sesión (commit,
-rollback, close) es responsabilidad del caso de uso o del composition root.
+- ``MariadbProductRepository`` persiste el agregado ``Product`` (ficha +
+  variantes) vía ORM imperativo y registra ``price_history`` cuando cambia el
+  costo de una variante existente.
+- ``MariadbVariantRepository`` resuelve las consultas del POS sobre variantes
+  activas (código de barras, FULLTEXT por nombre, stock crítico).
 
-Prerequisito: ``configure_mappings()`` debe haber sido llamado antes de
-instanciar este repositorio (ver ``src/infrastructure/persistence/mappings.py``).
+Ninguno hace commit: la transacción la confirma el caller.
+Prerequisito: ``configure_mappings()`` invocado al arrancar.
 """
 
 from __future__ import annotations
 
+from datetime import datetime
+from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import select, text
+from sqlalchemy import inspect, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src.domain.models.product import Product
-from src.domain.ports.product_repository import ProductRepository
+from src.domain.models.product import Product, ProductVariant
+from src.domain.ports.product_repository import (
+    ProductRepository,
+    VariantRepository,
+    VariantView,
+)
+from src.infrastructure.persistence.tables import price_history_table
+
+_SEARCH_LIMIT = 50
 
 
 class MariadbProductRepository:
-    """Implementación de ``ProductRepository`` sobre MariaDB + SQLAlchemy 2.0.
+    """Implementación de ``ProductRepository`` sobre MariaDB.
 
     Args:
-        session: Sesión SQLAlchemy activa. El repositorio NO hace commit ni
-            rollback por sí solo; solo llama ``flush()`` para obtener IDs
-            generados por la DB sin cerrar la transacción.
-
-    Examples:
-        >>> engine = create_mariadb_engine("mysql+pymysql://pos:pos@localhost/kiosco")
-        >>> configure_mappings()
-        >>> SessionFactory = create_session_factory(engine)
-        >>> with SessionFactory() as session:
-        ...     repo = MariadbProductRepository(session)
-        ...     product = repo.get_by_barcode("7790895000115")
-        ...     session.commit()
+        session: Sesión SQLAlchemy activa (el caller hace commit/rollback).
     """
 
     def __init__(self, session: Session) -> None:
         self._session = session
 
-    def get_by_barcode(self, barcode: str) -> Optional[Product]:
-        """Busca un producto por código de barras.
-
-        Usa el índice ``ix_products_barcode`` para búsqueda O(log n).
-
-        Args:
-            barcode: Código EAN-13 u otro código de barras del producto.
-
-        Returns:
-            ``Product`` si existe, ``None`` si no se encuentra.
-        """
-        stmt = select(Product).where(Product.barcode == barcode)
-        return self._session.execute(stmt).scalars().first()
-
     def get_by_id(self, product_id: int) -> Optional[Product]:
-        """Busca un producto por su PK usando el identity map de SQLAlchemy.
-
-        Si el objeto ya está en la sesión activa, lo retorna desde caché
-        sin hacer un query adicional a la DB.
+        """Busca un producto (con variantes) por PK.
 
         Args:
-            product_id: Identificador primario del producto.
+            product_id: PK del producto.
 
         Returns:
-            ``Product`` si existe, ``None`` si no se encuentra.
+            Product o None.
         """
         return self._session.get(Product, product_id)
 
     def save(self, product: Product) -> Product:
-        """Persiste un producto nuevo (INSERT) o actualiza uno existente (UPDATE).
-
-        Si ``product.id`` es ``None``, realiza un INSERT y asigna el id
-        generado por la DB al atributo ``product.id`` tras el flush.
-        Si ``product.id`` ya tiene valor, SQLAlchemy detecta el objeto
-        como "dirty" y emite un UPDATE sobre las columnas modificadas.
+        """Persiste el producto y sus variantes; registra cambios de costo.
 
         Args:
-            product: Entidad ``Product`` a guardar.
+            product: Agregado a persistir.
 
         Returns:
-            El mismo objeto ``product`` con el ``id`` asignado por la DB.
+            Product con ids asignados.
 
         Raises:
-            ValueError: Si ya existe otro producto con el mismo ``barcode``
-                (violación de constraint UNIQUE).
+            ValueError: Si un código de barras ya está en uso o la categoría no existe.
+        """
+        product.validate_has_variants()
+        history = [
+            entry
+            for variant in product.variants
+            if (entry := self._cost_change(variant)) is not None
+        ]
+        self._flush(product)
+        if history:
+            self._session.execute(price_history_table.insert(), history)
+        return product
+
+    def save_variant(self, variant: ProductVariant) -> ProductVariant:
+        """Persiste una variante suelta; registra cambio de costo si corresponde.
+
+        Args:
+            variant: Variante con ``product_id`` asignado.
+
+        Returns:
+            Variante con id asignado.
+
+        Raises:
+            ValueError: Si el código de barras ya está en uso.
+        """
+        if variant.product_id is None:
+            raise ValueError("La variante debe pertenecer a un producto.")
+        entry = self._cost_change(variant)
+        self._flush(variant)
+        if entry is not None:
+            self._session.execute(price_history_table.insert().values(**entry))
+        return variant
+
+    def _flush(self, obj: object) -> None:
+        """Agrega el objeto a la sesión y hace flush traduciendo errores de integridad.
+
+        Args:
+            obj: Entidad mapeada.
+
+        Raises:
+            ValueError: Ante violación de UNIQUE/FK.
         """
         try:
-            merged = self._session.merge(product)
+            self._session.add(obj)
             self._session.flush()
-            return merged
         except IntegrityError as exc:
             self._session.rollback()
             raise ValueError(
-                f"Ya existe un producto con el código de barras '{product.barcode}'."
+                "No se pudo guardar: código de barras duplicado o referencia inexistente."
             ) from exc
 
-    def _build_fulltext_query(self, query: str) -> str:
-        """Convierte texto de búsqueda en expresión BOOLEAN MODE de MariaDB FullText.
+    @staticmethod
+    def _cost_change(variant: ProductVariant) -> Optional[dict]:
+        """Detecta si una variante persistida cambió su ``current_cost``.
 
-        Cada token se convierte en un término obligatorio (+) con wildcard de
-        prefijo (*), habilitando búsqueda por prefijo dentro del índice FullText.
-
-        Args:
-            query: Texto ingresado por el usuario.
-
-        Returns:
-            Expresión BOOLEAN MODE. Ejemplo: "coca cola" -> "+coca* +cola*"
-        """
-        tokens = query.strip().split()
-        return " ".join(f"+{token}*" for token in tokens if token)
-
-    def _search_by_name_fulltext(self, query: str) -> list[Product]:
-        """Búsqueda usando el índice ix_products_name_fulltext (BOOLEAN MODE).
-
-        Usa ``MATCH(name) AGAINST(:ft_query IN BOOLEAN MODE)`` con wildcard de
-        prefijo para aprovechar el índice FullText creado en la migración
-        ``1bafd69c0714``. Requiere query >= 3 chars (``ft_min_word_len=3``).
+        Usa el historial de atributos del ORM (valor cargado vs. actual).
 
         Args:
-            query: Texto con al menos 3 caracteres.
+            variant: Variante a inspeccionar.
 
         Returns:
-            Lista de hasta 50 productos que coinciden, ordenados alfabéticamente.
+            Fila para ``price_history`` o None si no hubo cambio.
         """
-        fulltext_expr = text(
-            "MATCH(name) AGAINST(:ft_query IN BOOLEAN MODE)"
-        ).bindparams(ft_query=self._build_fulltext_query(query))
-        stmt = (
-            select(Product)
-            .where(fulltext_expr)
-            .order_by(Product.name)
-            .limit(50)
-        )
-        return list(self._session.execute(stmt).scalars().all())
+        state = inspect(variant)
+        if not state.persistent:
+            return None
+        hist = state.attrs.current_cost.history
+        if not hist.deleted:
+            return None
+        old_cost = Decimal(str(hist.deleted[0]))
+        new_cost = Decimal(str(variant.current_cost))
+        if old_cost == new_cost:
+            return None
+        return {
+            "variant_id": variant.id,
+            "old_cost": old_cost,
+            "new_cost": new_cost,
+            "updated_at": datetime.now(),
+        }
 
-    def _search_by_name_ilike(self, query: str) -> list[Product]:
-        """Búsqueda ILIKE (full table scan). Fallback para queries cortos.
-
-        Usada cuando el query tiene < 3 caracteres o cuando FullText retorna
-        vacío (ej: stopwords configurados en el servidor MariaDB).
+    def get_variants_by_barcodes(self, barcodes: list[str]) -> dict[str, ProductVariant]:
+        """Carga en lote variantes por código de barras (una query por bloque).
 
         Args:
-            query: Texto parcial del nombre a buscar.
+            barcodes: Códigos a buscar.
 
         Returns:
-            Lista de hasta 50 productos cuyo nombre contiene ``query``,
-            ordenados alfabéticamente.
+            ``{barcode: ProductVariant}``.
         """
-        stmt = (
-            select(Product)
-            .where(Product.name.ilike(f"%{query}%"))
-            .order_by(Product.name)
-            .limit(50)
-        )
-        return list(self._session.execute(stmt).scalars().all())
+        result: dict[str, ProductVariant] = {}
+        unique = list(dict.fromkeys(b for b in barcodes if b))
+        for start in range(0, len(unique), 1000):
+            chunk = unique[start : start + 1000]
+            stmt = select(ProductVariant).where(ProductVariant.barcode.in_(chunk))
+            for variant in self._session.execute(stmt).scalars().all():
+                result[variant.barcode] = variant
+        return result
 
-    def search_by_name(self, query: str) -> list[Product]:
-        """Busca productos por nombre usando FullText index o ILIKE como fallback.
-
-        Estrategia:
-        - Query >= 3 chars: ``MATCH...AGAINST`` BOOLEAN MODE sobre el índice
-          ``ix_products_name_fulltext`` (O(1) index lookup, meta < 50ms con 5k SKUs).
-        - Query < 3 chars: ILIKE fallback (``ft_min_word_len=3`` en MariaDB).
-        - Fallback ILIKE si FullText retorna vacío (stopwords del servidor).
+    def list_all(self, include_inactive: bool = False) -> list[Product]:
+        """Lista productos ordenados por nombre.
 
         Args:
-            query: Texto parcial del nombre a buscar. Mínimo 1 carácter.
+            include_inactive: Si True, incluye productos dados de baja.
 
         Returns:
-            Lista de hasta 50 productos cuyo nombre contiene ``query``,
-            ordenados alfabéticamente. Puede ser vacía.
-        """
-        if len(query.strip()) < 3:
-            return self._search_by_name_ilike(query)
-
-        results = self._search_by_name_fulltext(query)
-        if not results:
-            return self._search_by_name_ilike(query)
-
-        return results
-
-    def search_by_barcode(self, query: str) -> list[Product]:
-        """Busca productos por coincidencia parcial de código de barras.
-
-        Permite encontrar productos escribiendo solo parte del barcode
-        (ej: "7790" retorna todos los productos cuyo código contiene "7790").
-
-        Args:
-            query: Secuencia parcial de dígitos a buscar en el barcode.
-
-        Returns:
-            Lista de hasta 50 productos cuyo barcode contiene ``query``,
-            ordenados por código de barras.
-        """
-        stmt = (
-            select(Product)
-            .where(Product.barcode.contains(query))
-            .order_by(Product.barcode)
-            .limit(50)
-        )
-        return list(self._session.execute(stmt).scalars().all())
-
-    def list_all(self) -> list[Product]:
-        """Retorna todos los productos del catálogo ordenados por nombre.
-
-        Returns:
-            Lista completa de productos. Puede ser vacía.
+            Lista de Product.
         """
         stmt = select(Product).order_by(Product.name)
+        if not include_inactive:
+            stmt = stmt.where(Product.is_active.is_(True))
         return list(self._session.execute(stmt).scalars().all())
 
-    def delete(self, product_id: int) -> None:
-        """Elimina un producto por su ID.
 
-        Si el producto no existe, la operación es silenciosa (no lanza excepción),
-        conforme al contrato del puerto ``ProductRepository``.
+class MariadbVariantRepository:
+    """Implementación de ``VariantRepository`` sobre MariaDB.
+
+    Args:
+        session: Sesión SQLAlchemy activa.
+    """
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def _base_query(self, only_active: bool = True):
+        """SELECT de variante + datos del producto padre.
 
         Args:
-            product_id: Identificador primario del producto a eliminar.
+            only_active: Si True, filtra variante y producto activos.
+
+        Returns:
+            Statement SQLAlchemy.
         """
-        product = self._session.get(Product, product_id)
-        if product is not None:
-            self._session.delete(product)
-            self._session.flush()
+        stmt = select(ProductVariant, Product.name, Product.category_id).join(
+            Product, ProductVariant.product_id == Product.id
+        )
+        if only_active:
+            stmt = stmt.where(
+                ProductVariant.is_active.is_(True), Product.is_active.is_(True)
+            )
+        return stmt
+
+    def _fetch(self, stmt) -> list[VariantView]:
+        """Ejecuta el statement y construye ``VariantView``.
+
+        Args:
+            stmt: Statement de ``_base_query``.
+
+        Returns:
+            Lista de VariantView.
+        """
+        return [
+            VariantView(variant=row[0], product_name=row[1], category_id=row[2])
+            for row in self._session.execute(stmt).all()
+        ]
+
+    def get_by_id(self, variant_id: int, lock: bool = False) -> Optional[VariantView]:
+        """Busca una variante por PK (activa o no).
+
+        Args:
+            variant_id: PK.
+            lock: Si True, ``SELECT ... FOR UPDATE`` sobre la variante.
+
+        Returns:
+            VariantView o None.
+        """
+        stmt = self._base_query(only_active=False).where(ProductVariant.id == variant_id)
+        if lock:
+            stmt = stmt.with_for_update(of=ProductVariant)
+        rows = self._fetch(stmt)
+        return rows[0] if rows else None
+
+    def get_by_barcode(self, barcode: str) -> Optional[VariantView]:
+        """Busca una variante activa por código de barras exacto.
+
+        Args:
+            barcode: Código.
+
+        Returns:
+            VariantView o None.
+        """
+        rows = self._fetch(self._base_query().where(ProductVariant.barcode == barcode))
+        return rows[0] if rows else None
+
+    @staticmethod
+    def _build_fulltext_query(query: str) -> str:
+        """Convierte el texto en expresión BOOLEAN MODE (``+tok*``).
+
+        Args:
+            query: Texto ingresado.
+
+        Returns:
+            Expresión. Ej: "coca cola" → "+coca* +cola*".
+        """
+        return " ".join(f"+{tok}*" for tok in query.strip().split() if tok)
+
+    def search_by_name(self, query: str) -> list[VariantView]:
+        """Busca por nombre de producto (FULLTEXT) o presentación (LIKE).
+
+        Estrategia: query >= 3 caracteres usa ``MATCH(products.name)``; si no
+        hay resultados o el query es corto, cae a LIKE sobre nombre y label.
+
+        Args:
+            query: Texto parcial.
+
+        Returns:
+            Hasta 50 variantes ordenadas por nombre.
+        """
+        query = query.strip()
+        if not query:
+            return []
+        order = (Product.name, ProductVariant.label)
+        if len(query) >= 3:
+            fulltext = text(
+                "MATCH(products.name) AGAINST(:ft_query IN BOOLEAN MODE)"
+            ).bindparams(ft_query=self._build_fulltext_query(query))
+            results = self._fetch(
+                self._base_query().where(fulltext).order_by(*order).limit(_SEARCH_LIMIT)
+            )
+            if results:
+                return results
+        pattern = f"%{query}%"
+        return self._fetch(
+            self._base_query()
+            .where(or_(Product.name.ilike(pattern), ProductVariant.label.ilike(pattern)))
+            .order_by(*order)
+            .limit(_SEARCH_LIMIT)
+        )
+
+    def search_by_barcode(self, query: str) -> list[VariantView]:
+        """Busca por coincidencia parcial de código de barras.
+
+        Args:
+            query: Dígitos parciales.
+
+        Returns:
+            Hasta 50 variantes.
+        """
+        return self._fetch(
+            self._base_query()
+            .where(ProductVariant.barcode.contains(query.strip()))
+            .order_by(ProductVariant.barcode)
+            .limit(_SEARCH_LIMIT)
+        )
+
+    def list_low_stock(self) -> list[VariantView]:
+        """Lista variantes activas con ``stock <= min_stock``.
+
+        Returns:
+            Variantes en nivel crítico ordenadas por nombre.
+        """
+        return self._fetch(
+            self._base_query()
+            .where(ProductVariant.stock <= ProductVariant.min_stock)
+            .order_by(Product.name, ProductVariant.label)
+        )
 
 
-# Verificación estática: MariadbProductRepository satisface el protocolo.
-# Esta línea falla en tiempo de importación si falta algún método del puerto.
-_: ProductRepository = MariadbProductRepository.__new__(MariadbProductRepository)
+# Verificación estática de los protocolos.
+_p: ProductRepository = MariadbProductRepository.__new__(MariadbProductRepository)
+_v: VariantRepository = MariadbVariantRepository.__new__(MariadbVariantRepository)

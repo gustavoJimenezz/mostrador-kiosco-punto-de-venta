@@ -1,33 +1,36 @@
-"""Caso de uso: importación masiva de precios de proveedores.
+"""Caso de uso: importación masiva de listas de precios de proveedores.
 
 DTOs:
     ProductImportRow  — fila validada lista para persistir.
     ImportRowError    — error de validación de una fila (no aborta el lote).
     ImportResult      — resultado agregado de la operación.
 
-El use case recibe solo DTOs ya validados (sin Polars). La validación
-schema + filas ocurre en ``BulkPriceImporter`` (infraestructura).
+La validación de esquema y filas ocurre en ``BulkPriceImporter``
+(infraestructura). Este caso de uso depende solo de puertos:
 
-Estrategia de upsert (performance < 3 s para 5.000 filas):
-    1. Un solo ``SELECT IN`` para los barcodes recibidos.
-    2. INSERT masivo para productos nuevos.
-    3. UPDATE individual + INSERT de historial para cambios de costo.
-    4. Un único ``commit()`` al finalizar.
+    1. Carga en lote las variantes existentes por código de barras.
+    2. Código nuevo → crea Product + variante (stock inicial como RESTOCK).
+    3. Código existente → actualiza costo/margen/mínimo/categoría; el cambio
+       de costo queda en ``price_history`` y la diferencia de stock (si la
+       columna vino informada) como movimiento ADJUSTMENT "Importación".
+
+No hace commit: el caller confirma la transacción completa (todo o nada).
 """
 
 from __future__ import annotations
 
-import datetime
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import TYPE_CHECKING, Optional
 
-from sqlalchemy import select
-
-from src.infrastructure.persistence.tables import price_history_table, products_table
+from src.application.use_cases.manage_catalog import CreateProduct, VariantInput
+from src.domain.models.product import DEFAULT_VARIANT_LABEL
+from src.domain.models.stock_movement import MovementType, StockMovement
+from src.domain.models.unit import DEFAULT_UNIT, to_quantity
+from src.domain.ports.product_repository import ProductRepository
+from src.domain.ports.stock_movement_repository import StockMovementRepository
 
 if TYPE_CHECKING:
-    from sqlalchemy.orm import Session
     from src.domain.ports.category_repository import CategoryRepository
 
 
@@ -40,19 +43,24 @@ class ProductImportRow:
         name: Nombre o descripción del producto.
         cost_price: Costo de compra en ARS (Decimal, siempre > 0).
         margin_percent: Margen de ganancia en porcentaje (ej: 30.00).
-        stock: Stock inicial o a actualizar.
-        min_stock: Nivel mínimo de stock para alerta.
+        stock: Stock objetivo (None si el archivo no lo informa: no se toca).
+        min_stock: Stock mínimo (None si el archivo no lo informa).
         source_row: Número de fila original en el archivo (para trazabilidad).
+        category_name: Nombre de categoría (vacío: sin categoría / sin cambios).
+        unit: Unidad de medida (solo se aplica a variantes nuevas).
+        label: Presentación (solo se aplica a variantes nuevas).
     """
 
     barcode: str
     name: str
     cost_price: Decimal
     margin_percent: Decimal
-    stock: int
-    min_stock: int
+    stock: Optional[Decimal]
+    min_stock: Optional[Decimal]
     source_row: int
     category_name: str = ""
+    unit: str = DEFAULT_UNIT
+    label: str = ""
 
 
 @dataclass
@@ -95,139 +103,131 @@ class ImportResult:
 
 
 class UpdateBulkPrices:
-    """Caso de uso: upsert masivo de productos y registro de historial de precios.
-
-    Recibe filas ya validadas (``list[ProductImportRow]``) y ejecuta:
-
-    - INSERT masivo para barcodes no existentes.
-    - UPDATE de ``current_cost``, ``margin_percent``, ``stock``, ``min_stock``
-      para barcodes existentes con costo distinto.
-    - INSERT masivo en ``price_history`` para cada cambio de costo.
-    - Un único ``commit()`` al finalizar (todo o nada).
+    """Upsert masivo del catálogo a partir de filas validadas.
 
     Args:
-        session: Sesión SQLAlchemy activa. El caller es responsable de cerrarla.
+        product_repo: Repositorio del catálogo.
+        movement_repo: Repositorio de movimientos de stock.
+        category_repo: Repositorio de categorías para resolver nombre→id.
     """
 
     def __init__(
         self,
-        session: Session,
+        product_repo: ProductRepository,
+        movement_repo: StockMovementRepository,
         category_repo: Optional[CategoryRepository] = None,
     ) -> None:
-        """Inicializa el use case con la sesión de base de datos.
-
-        Args:
-            session: Sesión SQLAlchemy 2.0 activa.
-            category_repo: Repositorio de categorías para resolver nombre→id.
-                Si es None, ``category_id`` se establece siempre como NULL.
-        """
-        self._session = session
+        self._product_repo = product_repo
+        self._movement_repo = movement_repo
         self._category_repo = category_repo
+        self._create_product = CreateProduct(product_repo, movement_repo)
 
     def execute(self, rows: list[ProductImportRow]) -> ImportResult:
-        """Ejecuta el upsert masivo.
+        """Ejecuta el upsert.
 
         Args:
-            rows: Lista de DTOs validados. Si está vacía, retorna resultado vacío.
+            rows: Filas validadas (ante códigos duplicados gana la última).
 
         Returns:
-            ImportResult con contadores de insertados, actualizados y omitidos.
+            ImportResult con insertados, actualizados y omitidos.
         """
         result = ImportResult()
-
         if not rows:
             return result
 
-        # Deduplicar por barcode: ante duplicados en el archivo, gana la última fila.
-        rows_by_barcode: dict[str, ProductImportRow] = {row.barcode: row for row in rows}
-        rows = list(rows_by_barcode.values())
-        all_barcodes = list(rows_by_barcode.keys())
+        rows_by_barcode = {row.barcode: row for row in rows}
+        category_map = self._load_category_map()
+        existing = self._product_repo.get_variants_by_barcodes(list(rows_by_barcode))
 
-        # --- 0. Cargar mapa de categorías (1 SELECT, resolución en memoria) ---
-        category_map: dict[str, int] = {}
-        if self._category_repo:
-            for cat in self._category_repo.list_all():
-                if cat.id is not None:
-                    category_map[cat.name.strip().lower()] = cat.id
-
-        # --- 1. Consulta masiva: qué barcodes ya existen ---
-        stmt = select(
-            products_table.c.id,
-            products_table.c.barcode,
-            products_table.c.current_cost,
-        ).where(products_table.c.barcode.in_(all_barcodes))
-
-        existing: dict[str, dict] = {
-            row.barcode: {"id": row.id, "current_cost": row.current_cost}
-            for row in self._session.execute(stmt)
-        }
-
-        # --- 2. Separar en nuevos vs. existentes ---
-        new_products: list[dict] = []
-        updates: list[tuple[str, dict, ProductImportRow, Optional[int]]] = []  # (barcode, existing_data, row, category_id)
-
-        for row in rows:
+        for barcode, row in rows_by_barcode.items():
             cat_key = row.category_name.strip().lower()
             category_id = category_map.get(cat_key) if cat_key else None
-
-            if row.barcode not in existing:
-                new_products.append(
-                    {
-                        "barcode": row.barcode,
-                        "name": row.name,
-                        "current_cost": row.cost_price,
-                        "margin_percent": row.margin_percent,
-                        "stock": row.stock,
-                        "min_stock": row.min_stock,
-                        "category_id": category_id,
-                    }
-                )
+            variant = existing.get(barcode)
+            if variant is None:
+                self._insert(row, category_id)
+                result.inserted += 1
+            elif self._update(variant, row, category_id):
+                result.updated += 1
             else:
-                updates.append((row.barcode, existing[row.barcode], row, category_id))
-
-        # --- 3. INSERT masivo de productos nuevos ---
-        if new_products:
-            self._session.execute(products_table.insert(), new_products)
-            result.inserted = len(new_products)
-
-        # --- 4. UPDATE para existentes con cambio de costo + historial ---
-        now = datetime.datetime.now()
-        history_entries: list[dict] = []
-
-        for barcode, existing_data, row, category_id in updates:
-            old_cost = Decimal(str(existing_data["current_cost"]))
-
-            if old_cost == row.cost_price:
                 result.skipped += 1
-                continue
+        return result
 
-            self._session.execute(
-                products_table.update()
-                .where(products_table.c.barcode == barcode)
-                .values(
+    def _load_category_map(self) -> dict[str, int]:
+        """Mapa ``nombre normalizado → id`` de categorías activas.
+
+        Returns:
+            Diccionario de categorías.
+        """
+        if not self._category_repo:
+            return {}
+        return {
+            c.name.strip().lower(): c.id
+            for c in self._category_repo.list_all()
+            if c.id is not None
+        }
+
+    def _insert(self, row: ProductImportRow, category_id: Optional[int]) -> None:
+        """Crea producto + variante para un código nuevo.
+
+        Args:
+            row: Fila importada.
+            category_id: Categoría resuelta.
+        """
+        self._create_product.execute(
+            name=row.name,
+            category_id=category_id,
+            variants=[
+                VariantInput(
                     current_cost=row.cost_price,
                     margin_percent=row.margin_percent,
-                    stock=row.stock,
-                    min_stock=row.min_stock,
-                    category_id=category_id,
+                    label=row.label or DEFAULT_VARIANT_LABEL,
+                    barcode=row.barcode,
+                    unit=row.unit or DEFAULT_UNIT,
+                    min_stock=row.min_stock or Decimal("0"),
+                    initial_stock=row.stock or Decimal("0"),
                 )
-            )
+            ],
+        )
 
-            history_entries.append(
-                {
-                    "product_id": existing_data["id"],
-                    "old_cost": old_cost,
-                    "new_cost": row.cost_price,
-                    "updated_at": now,
-                }
-            )
-            result.updated += 1
+    def _update(self, variant, row: ProductImportRow, category_id: Optional[int]) -> bool:
+        """Actualiza una variante existente si algo cambió.
 
-        # --- 5. INSERT masivo de historial de precios ---
-        if history_entries:
-            self._session.execute(price_history_table.insert(), history_entries)
+        Args:
+            variant: Variante persistida.
+            row: Fila importada.
+            category_id: Categoría resuelta (None: sin cambios).
 
-        # --- 6. Commit único (atomicidad) ---
-        self._session.commit()
+        Returns:
+            True si hubo cambios.
+        """
+        changed = False
+        if variant.current_cost != row.cost_price:
+            variant.update_cost(row.cost_price)
+            changed = True
+        if variant.margin_percent != row.margin_percent:
+            variant.update_margin(row.margin_percent)
+            changed = True
+        if row.min_stock is not None and variant.min_stock != to_quantity(row.min_stock):
+            variant.min_stock = to_quantity(row.min_stock)
+            changed = True
+        if category_id is not None:
+            product = self._product_repo.get_by_id(variant.product_id)
+            if product is not None and product.category_id != category_id:
+                product.category_id = category_id
+                changed = True
+        if changed:
+            self._product_repo.save_variant(variant)
 
-        return result
+        if row.stock is not None:
+            delta = to_quantity(row.stock) - variant.stock
+            if delta != 0:
+                self._movement_repo.record(
+                    StockMovement(
+                        variant_id=variant.id,
+                        movement_type=MovementType.ADJUSTMENT,
+                        quantity_delta=delta,
+                        note="Importación de lista de precios",
+                    )
+                )
+                changed = True
+        return changed

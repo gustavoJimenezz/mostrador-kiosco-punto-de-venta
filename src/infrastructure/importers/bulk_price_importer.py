@@ -11,8 +11,11 @@ Columnas requeridas:
 
 Columnas opcionales (con defaults):
     margin_percent — Margen de ganancia % (default: "30.00").
-    stock          — Stock inicial (default: "0").
-    min_stock      — Stock mínimo para alerta (default: "0").
+    stock          — Stock objetivo de la variante (vacío: sin cambios; admite decimales).
+    min_stock      — Stock mínimo para alerta (vacío: sin cambios; admite decimales).
+    unit           — Unidad de medida de la variante (default: "UN"; ej: "KG").
+    label          — Presentación de la variante (default: "Estándar").
+    category       — Nombre de la categoría (se resuelve por nombre).
 
 Uso::
 
@@ -30,6 +33,7 @@ from pathlib import Path
 from typing import Iterator, Union
 
 from src.application.use_cases.update_bulk_prices import ImportRowError, ProductImportRow
+from src.domain.models.unit import allows_fraction
 
 _REQUIRED_COLUMNS = {"barcode", "name", "cost_price"}
 _UNASSIGNED = "(sin asignar)"
@@ -37,8 +41,7 @@ _IGNORE = "(ignorar)"
 
 _OPTIONAL_DEFAULTS: dict[str, str] = {
     "margin_percent": "30",
-    "stock": "0",
-    "min_stock": "0",
+    "unit": "UN",
 }
 
 
@@ -354,7 +357,7 @@ class BulkPriceImporter:
             df: ImportSheet con todos los datos como strings.
             column_mapping: Mapeo ``{campo_destino: nombre_columna_archivo}``.
                             Campos destino: ``barcode``, ``name``, ``net_cost``,
-                            ``category``.
+                            ``category``, ``stock``, ``min_stock``, ``unit``, ``label``.
                             Si es None, se usa el ImportSheet sin modificaciones.
             global_margin: Margen de ganancia porcentual a aplicar a todas las
                            filas. Si es None, se usa el valor del archivo o el
@@ -477,10 +480,10 @@ class BulkPriceImporter:
                 )
                 return
 
-        stock = self._parse_int(
-            (row_data.get("stock") or _OPTIONAL_DEFAULTS["stock"]).strip()
-        )
-        if stock is None:
+        # stock/min_stock vacíos → None: en variantes existentes no se modifican.
+        stock_raw = (row_data.get("stock") or "").strip()
+        stock = self._parse_decimal(stock_raw) if stock_raw else None
+        if stock_raw and (stock is None or stock < Decimal("0")):
             result.errors.append(
                 ImportRowError(
                     row_number=row_number,
@@ -490,10 +493,9 @@ class BulkPriceImporter:
             )
             return
 
-        min_stock = self._parse_int(
-            (row_data.get("min_stock") or _OPTIONAL_DEFAULTS["min_stock"]).strip()
-        )
-        if min_stock is None:
+        min_stock_raw = (row_data.get("min_stock") or "").strip()
+        min_stock = self._parse_decimal(min_stock_raw) if min_stock_raw else None
+        if min_stock_raw and (min_stock is None or min_stock < Decimal("0")):
             result.errors.append(
                 ImportRowError(
                     row_number=row_number,
@@ -502,6 +504,30 @@ class BulkPriceImporter:
                 )
             )
             return
+
+        unit = (row_data.get("unit") or _OPTIONAL_DEFAULTS["unit"]).strip().upper()
+        if len(unit) > 10:
+            result.errors.append(
+                ImportRowError(
+                    row_number=row_number,
+                    barcode=barcode,
+                    reason=f"'unit' inválida (máx. 10 caracteres): '{unit}'.",
+                )
+            )
+            return
+        if not allows_fraction(unit) and any(
+            q is not None and q != q.to_integral_value() for q in (stock, min_stock)
+        ):
+            result.errors.append(
+                ImportRowError(
+                    row_number=row_number,
+                    barcode=barcode,
+                    reason=f"La unidad '{unit}' no admite stock fraccionario.",
+                )
+            )
+            return
+
+        label = (row_data.get("label") or "").strip()
 
         category_name = (row_data.get("category") or "").strip()
 
@@ -515,6 +541,8 @@ class BulkPriceImporter:
                 min_stock=min_stock,
                 source_row=row_number,
                 category_name=category_name,
+                unit=unit,
+                label=label,
             )
         )
 

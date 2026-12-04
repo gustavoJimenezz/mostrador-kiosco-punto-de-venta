@@ -1,65 +1,42 @@
-"""Caso de uso: restaurar carrito borrador desde persistencia.
+"""Caso de uso: restaurar el carrito borrador desde persistencia.
 
-Carga el borrador guardado, busca cada producto en la base de datos y
-retorna la lista de ítems listos para poblar el carrito del presenter.
+Carga ``{variant_id: quantity}`` y devuelve las variantes vigentes con la
+cantidad recortada al stock disponible.
 """
 
 from __future__ import annotations
 
-from src.domain.models.product import Product
+from decimal import Decimal
+
 from src.domain.ports.draft_cart_repository import DraftCartRepository
-from src.domain.ports.product_repository import ProductRepository
+from src.domain.ports.product_repository import VariantRepository, VariantView
 
 
 class RestoreDraftCart:
-    """Restaura el carrito en progreso desde el borrador persistido.
-
-    Consulta cada ``product_id`` en la base de datos para obtener el
-    producto actualizado (precio y stock vigentes). Si un producto fue
-    eliminado del catálogo, se omite silenciosamente. Si la cantidad
-    guardada supera el stock actual, se recorta al máximo disponible.
+    """Restaura el carrito en progreso.
 
     Args:
-        draft_repo: Repositorio que provee el borrador ``{product_id: quantity}``.
-        product_repo: Repositorio de productos para obtener datos actualizados.
+        draft_repo: Repositorio del borrador.
+        variant_repo: Repositorio de variantes (datos vigentes).
     """
 
-    def __init__(
-        self,
-        draft_repo: DraftCartRepository,
-        product_repo: ProductRepository,
-    ) -> None:
-        """Inicializa el caso de uso con sus dependencias.
-
-        Args:
-            draft_repo: Implementación del repositorio de borrador.
-            product_repo: Implementación del repositorio de productos.
-        """
+    def __init__(self, draft_repo: DraftCartRepository, variant_repo: VariantRepository) -> None:
         self._draft_repo = draft_repo
-        self._product_repo = product_repo
+        self._variant_repo = variant_repo
 
-    def execute(self) -> list[tuple[Product, int]]:
-        """Ejecuta la restauración del carrito borrador.
+    def execute(self) -> list[tuple[VariantView, Decimal]]:
+        """Ejecuta la restauración.
 
         Returns:
-            Lista de tuplas ``(Product, quantity)`` validadas contra el stock
-            actual. Puede ser vacía si el borrador estaba vacío, todos los
-            productos fueron eliminados o no había stock disponible.
+            Lista ``(VariantView, quantity)``; omite variantes inexistentes,
+            dadas de baja o sin stock.
         """
-        cart = self._draft_repo.load()
-        if not cart:
-            return []
-
-        result: list[tuple[Product, int]] = []
-
-        for product_id, saved_qty in cart.items():
-            product = self._product_repo.get_by_id(product_id)
-            if product is None:
-                # Producto eliminado del catálogo entre sesiones
+        result: list[tuple[VariantView, Decimal]] = []
+        for variant_id, saved_qty in self._draft_repo.load().items():
+            view = self._variant_repo.get_by_id(variant_id)
+            if view is None or not view.variant.is_active:
                 continue
-
-            capped_qty = min(saved_qty, product.stock)
-            if capped_qty > 0:
-                result.append((product, capped_qty))
-
+            capped = min(saved_qty, view.variant.stock)
+            if capped > 0:
+                result.append((view, capped))
         return result

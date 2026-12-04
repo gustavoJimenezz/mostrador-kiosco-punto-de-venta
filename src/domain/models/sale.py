@@ -1,11 +1,13 @@
-"""Entidades de dominio Sale y SaleItem.
+"""Entidades de dominio Sale, SaleItem y SalePayment.
 
-Una Sale es la cabecera de una transacción de venta.
-Cada SaleItem representa un producto vendido con el precio fijo
-al momento de la transacción (price_at_sale).
+Una ``Sale`` es la cabecera de la transacción. Cada ``SaleItem`` referencia
+una variante vendida con precio y costo fijados al momento de la venta, y
+cada ``SalePayment`` registra cuánto se cobró con cada medio de pago.
 
-Regla crítica: price_at_sale es inmutable una vez registrado.
-Nunca se recalcula retroactivamente.
+Reglas críticas:
+- ``price_at_sale`` y ``cost_at_sale`` son inmutables; nunca se recalculan.
+- La suma de los pagos debe ser exactamente igual al total de la venta
+  (el vuelto en efectivo no se persiste).
 """
 
 from __future__ import annotations
@@ -13,25 +15,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
-from enum import Enum
 from typing import Optional
 from uuid import UUID, uuid4
 
 from .price import Price
-
-
-class PaymentMethod(str, Enum):
-    """Métodos de pago aceptados en el kiosco.
-
-    Attributes:
-        CASH: Efectivo.
-        DEBIT: Tarjeta de débito.
-        TRANSFER: Transferencia bancaria (Mercado Pago, etc.).
-    """
-
-    CASH = "EFECTIVO"
-    DEBIT = "DEBITO"
-    TRANSFER = "TRANSFERENCIA"
+from .unit import to_quantity
 
 
 @dataclass(frozen=True)
@@ -39,45 +27,84 @@ class SaleItem:
     """Línea de detalle de una venta.
 
     Attributes:
-        product_id: FK al producto vendido.
-        quantity: Cantidad de unidades vendidas.
+        variant_id: FK a la variante vendida.
+        quantity: Cantidad vendida (3 decimales; fraccionaria si la unidad lo admite).
         price_at_sale: Precio unitario al momento de la venta (inmutable).
-        id: PK asignada por la DB (None antes de persistir).
+        cost_at_sale: Costo unitario al momento de la venta (inmutable).
+        id: PK asignada por la DB.
 
     Examples:
-        >>> item = SaleItem(product_id=1, quantity=3, price_at_sale=Decimal("337.50"))
+        >>> item = SaleItem(variant_id=1, quantity=Decimal("0.350"), price_at_sale=Decimal("8000"), cost_at_sale=Decimal("5000"))
         >>> item.subtotal.amount
-        Decimal('1012.50')
+        Decimal('2800.00')
     """
 
-    product_id: int
-    quantity: int
+    variant_id: int
+    quantity: Decimal
     price_at_sale: Decimal
+    cost_at_sale: Decimal = Decimal("0.00")
     id: Optional[int] = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
-        """Valida invariantes del ítem.
+        """Valida los invariantes del ítem.
 
         Raises:
-            ValueError: Si la cantidad o el precio son inválidos.
+            ValueError: Si la cantidad, el precio o el costo son inválidos.
         """
-        if self.quantity <= 0:
-            raise ValueError(
-                f"La cantidad debe ser mayor a cero: {self.quantity}"
-            )
+        object.__setattr__(self, "quantity", to_quantity(self.quantity))
+        if self.quantity <= Decimal("0"):
+            raise ValueError(f"La cantidad debe ser mayor a cero: {self.quantity}")
         if self.price_at_sale < Decimal("0"):
             raise ValueError(
                 f"El precio al momento de venta no puede ser negativo: {self.price_at_sale}"
             )
+        if self.cost_at_sale < Decimal("0"):
+            raise ValueError(
+                f"El costo al momento de venta no puede ser negativo: {self.cost_at_sale}"
+            )
 
     @property
     def subtotal(self) -> Price:
-        """Calcula el subtotal del ítem (precio_unitario × cantidad).
+        """Subtotal del ítem (precio × cantidad, ROUND_HALF_UP a centavos).
 
         Returns:
-            Price con el subtotal del ítem.
+            Price con el subtotal.
         """
         return Price(self.price_at_sale) * self.quantity
+
+    @property
+    def cost_subtotal(self) -> Price:
+        """Costo total del ítem (costo × cantidad).
+
+        Returns:
+            Price con el costo del ítem.
+        """
+        return Price(self.cost_at_sale) * self.quantity
+
+
+@dataclass(frozen=True)
+class SalePayment:
+    """Monto cobrado con un medio de pago dentro de una venta.
+
+    Attributes:
+        payment_method_id: FK al medio de pago.
+        amount: Monto cobrado (> 0).
+        id: PK asignada por la DB.
+    """
+
+    payment_method_id: int
+    amount: Decimal
+    id: Optional[int] = field(default=None, compare=False)
+
+    def __post_init__(self) -> None:
+        """Normaliza el monto a centavos y valida que sea positivo.
+
+        Raises:
+            ValueError: Si el monto no es positivo.
+        """
+        object.__setattr__(self, "amount", Price(self.amount).amount)
+        if self.amount <= Decimal("0"):
+            raise ValueError(f"El monto del pago debe ser mayor a cero: {self.amount}")
 
 
 @dataclass
@@ -85,53 +112,43 @@ class Sale:
     """Cabecera de una transacción de venta.
 
     Attributes:
-        payment_method: Método de pago utilizado.
-        items: Lista de ítems vendidos (al menos uno requerido al crear).
-        timestamp: Momento de la venta (por defecto: ahora).
-        cash_close_id: FK al arqueo de caja del día (None hasta el cierre).
-        id: UUID de la venta (generado automáticamente).
-        total_snapshot: Total pre-calculado almacenado en DB. Cuando se
-            provee (carga desde historial sin ítems), se usa en lugar de
-            recalcular desde ``items``. No afecta la validación de negocio
-            al crear una venta nueva.
-
-    Examples:
-        >>> item = SaleItem(product_id=1, quantity=2, price_at_sale=Decimal("337.50"))
-        >>> sale = Sale(payment_method=PaymentMethod.CASH, items=[item])
-        >>> sale.total_amount.amount
-        Decimal('675.00')
+        cash_close_id: FK a la sesión de caja en la que se registró.
+        items: Ítems vendidos (al menos uno al crear).
+        payments: Pagos (al menos uno al crear; suma == total).
+        timestamp: Momento de la venta.
+        id: UUID de la venta.
+        total_snapshot: Total persistido; si se provee (lectura de historial)
+            se usa en lugar de recalcular desde ``items``.
+        is_cancelled: True si la venta fue anulada.
+        cancelled_at: Momento de la anulación.
     """
 
-    payment_method: PaymentMethod
+    cash_close_id: int
     items: list[SaleItem] = field(default_factory=list)
+    payments: list[SalePayment] = field(default_factory=list)
     timestamp: datetime = field(default_factory=datetime.now)
-    cash_close_id: Optional[int] = None
     id: UUID = field(default_factory=uuid4, compare=False)
     total_snapshot: Optional[Decimal] = field(default=None, compare=False)
     is_cancelled: bool = field(default=False, compare=False)
     cancelled_at: Optional[datetime] = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
-        """Valida que la venta tenga al menos un ítem al crear una venta nueva.
-
-        La validación se omite cuando se provee ``total_snapshot``, que indica
-        una carga desde la base de datos (ítems cargados de forma lazy).
+        """Valida una venta nueva (sin snapshot): ítems y pagos consistentes.
 
         Raises:
-            ValueError: Si la lista de ítems está vacía y no hay snapshot.
+            ValueError: Si no hay ítems o los pagos no cuadran con el total.
         """
-        if self.total_snapshot is None and not self.items:
-            raise ValueError("Una venta debe contener al menos un ítem.")
+        if self.total_snapshot is None:
+            if not self.items:
+                raise ValueError("Una venta debe contener al menos un ítem.")
+            self.validate_payments()
 
     @property
     def total_amount(self) -> Price:
-        """Retorna el total de la venta.
-
-        Si ``total_snapshot`` está disponible (carga desde historial), lo usa
-        directamente. De lo contrario, calcula sumando los subtotales de ítems.
+        """Total de la venta (snapshot si existe; si no, suma de subtotales).
 
         Returns:
-            Price con el monto total de la venta.
+            Price con el total.
         """
         if self.total_snapshot is not None:
             return Price(self.total_snapshot)
@@ -141,21 +158,48 @@ class Sale:
         return total
 
     @property
-    def item_count(self) -> int:
-        """Retorna la cantidad total de unidades vendidas.
+    def total_cost(self) -> Price:
+        """Costo total de la mercadería vendida (según ``cost_at_sale``).
 
         Returns:
-            Suma de cantidades de todos los ítems.
+            Price con el costo total.
         """
-        return sum(item.quantity for item in self.items)
+        total = Price("0")
+        for item in self.items:
+            total = total + item.cost_subtotal
+        return total
 
-    def add_item(self, item: SaleItem) -> None:
-        """Agrega un ítem a la venta.
+    @property
+    def gross_profit(self) -> Decimal:
+        """Ganancia bruta de la venta (total − costo; puede ser negativa).
 
-        Args:
-            item: SaleItem a agregar.
+        Returns:
+            Decimal con la ganancia bruta.
+        """
+        return self.total_amount.amount - self.total_cost.amount
+
+    @property
+    def paid_amount(self) -> Decimal:
+        """Suma de los montos cobrados.
+
+        Returns:
+            Decimal con el total cobrado.
+        """
+        return sum((p.amount for p in self.payments), Decimal("0.00"))
+
+    def validate_payments(self) -> None:
+        """Verifica que los pagos cubran exactamente el total y no repitan medio.
 
         Raises:
-            ValueError: Si el ítem es inválido.
+            ValueError: Si no hay pagos, hay medios repetidos o la suma difiere.
         """
-        self.items.append(item)
+        if not self.payments:
+            raise ValueError("Una venta debe registrar al menos un pago.")
+        method_ids = [p.payment_method_id for p in self.payments]
+        if len(method_ids) != len(set(method_ids)):
+            raise ValueError("No se puede repetir un medio de pago en la misma venta.")
+        if self.paid_amount != self.total_amount.amount:
+            raise ValueError(
+                f"La suma de los pagos ({self.paid_amount}) no coincide con el "
+                f"total de la venta ({self.total_amount.amount})."
+            )

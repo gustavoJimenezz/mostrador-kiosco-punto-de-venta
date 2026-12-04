@@ -27,7 +27,7 @@ from src.infrastructure.persistence.database import (
 )
 from src.infrastructure.persistence.mappings import configure_mappings
 from src.infrastructure.web.logging_config import setup_logging
-from src.infrastructure.web.routers import admin, auth, cash, import_, pos
+from src.infrastructure.web.routers import admin, auth, cash, import_, pos, settings
 
 logger = logging.getLogger(__name__)
 
@@ -155,6 +155,7 @@ def create_app() -> FastAPI:
     app.include_router(cash.router)
     app.include_router(admin.router)
     app.include_router(import_.router)
+    app.include_router(settings.router)
 
     # --- Static files (bundle React) ----------------------------------------
     # En desarrollo: Vite sirve el frontend en :5173 con proxy a /api → :8000

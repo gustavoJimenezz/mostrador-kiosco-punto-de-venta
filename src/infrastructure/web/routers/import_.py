@@ -17,17 +17,16 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 
 from src.application.use_cases.update_bulk_prices import ImportResult, UpdateBulkPrices
 from src.infrastructure.importers.bulk_price_importer import BulkPriceImporter
 from src.infrastructure.persistence.mariadb_category_repository import MariaDbCategoryRepository
-from src.infrastructure.web.dependencies import (
-    get_category_repo,
-    get_session,
-    require_admin,
+from src.infrastructure.persistence.mariadb_product_repository import MariadbProductRepository
+from src.infrastructure.persistence.mariadb_stock_movement_repository import (
+    MariadbStockMovementRepository,
 )
+from src.infrastructure.web.dependencies import require_admin
 
 router = APIRouter(prefix="/api/import", tags=["import"])
 logger = logging.getLogger(__name__)
@@ -119,11 +118,10 @@ async def preview_file(
 
 @router.post("", status_code=status.HTTP_202_ACCEPTED)
 async def start_import(
+    request: Request,
     file: UploadFile = File(...),
     column_mapping: str = Form("{}"),
     global_margin: Optional[str] = Form(None),
-    session: Session = Depends(get_session),
-    category_repo: MariaDbCategoryRepository = Depends(get_category_repo),
     _auth: dict = Depends(require_admin),
 ):
     """Inicia la importación masiva de precios desde un CSV o Excel.
@@ -134,7 +132,8 @@ async def start_import(
     Args (form-data):
         file: Archivo CSV, XLSX o XLS.
         column_mapping: JSON con el mapeo ``{campo_destino: columna_archivo}``.
-            Campos destino: ``barcode``, ``name``, ``net_cost``, ``category``.
+            Campos destino: ``barcode``, ``name``, ``net_cost``, ``category``,
+            ``stock``, ``min_stock``, ``unit``, ``label``.
             Si no se envía, se usa el nombre de columna del archivo tal cual.
         global_margin: Margen de ganancia porcentual a aplicar a todas las filas.
             Si no se envía, se usa el margen de cada fila o el default (30%).
@@ -184,6 +183,8 @@ async def start_import(
             ) from exc
 
     content = await file.read()
+    # El thread usa su propia sesión: la del request se cierra al responder.
+    session_factory = request.app.state.session_factory
 
     def _run_import() -> None:
         global _current_import
@@ -207,8 +208,18 @@ async def start_import(
                     )
                 return
 
-            use_case = UpdateBulkPrices(session, category_repo)
-            result: ImportResult = use_case.execute(parse_result.valid_rows)
+            with session_factory() as session:
+                try:
+                    use_case = UpdateBulkPrices(
+                        MariadbProductRepository(session),
+                        MariadbStockMovementRepository(session),
+                        MariaDbCategoryRepository(session),
+                    )
+                    result: ImportResult = use_case.execute(parse_result.valid_rows)
+                    session.commit()
+                except Exception:
+                    session.rollback()
+                    raise
 
             with _import_lock:
                 _current_import = ImportStatus(
@@ -232,7 +243,7 @@ async def start_import(
 
 
 @router.get("/status")
-def get_import_status():
+def get_import_status(_auth: dict = Depends(require_admin)):
     """Retorna el estado de la importación en curso o la última completada.
 
     Returns:

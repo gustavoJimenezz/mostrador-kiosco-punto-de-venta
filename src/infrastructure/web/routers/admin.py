@@ -1,41 +1,70 @@
 """Router del panel de administración.
 
 Endpoints:
-    GET    /api/products           — listar todos los productos
-    POST   /api/products           — crear producto
-    PUT    /api/products/{id}      — actualizar producto
-    DELETE /api/products/{id}      — eliminar producto
-    GET    /api/categories         — listar categorías
-    POST   /api/categories         — crear categoría
-    DELETE /api/categories/{id}    — eliminar categoría
-    GET    /api/users              — listar usuarios (solo admin)
+    GET    /api/products                              — productos con variantes
+    GET    /api/products/low-stock                    — variantes en stock crítico
+    GET    /api/products/{id}                         — producto con variantes
+    POST   /api/products                              — alta (con variantes y stock inicial)
+    PUT    /api/products/{id}                         — editar ficha
+    DELETE /api/products/{id}                         — baja lógica (producto + variantes)
+    POST   /api/products/{id}/variants                — agregar variante
+    PUT    /api/variants/{id}                         — editar variante (sin stock)
+    DELETE /api/variants/{id}                         — baja lógica de variante
+    GET    /api/variants/{id}/stock-movements         — historial de stock
+    POST   /api/variants/{id}/stock-movements         — reposición / ajuste
+    GET    /api/categories                            — categorías activas
+    POST   /api/categories | PUT/DELETE /{id}         — ABM de categorías (baja lógica)
+    POST   /api/payment-methods | PUT /{id}           — ABM de medios de pago
+    DELETE /api/sales/{id}                            — anular venta
+    GET    /api/users                                 — usuarios activos
 """
 
 from __future__ import annotations
 
-from decimal import ROUND_HALF_UP, Decimal
 from typing import Optional
-
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
-from sqlalchemy.orm import Session
-
 from uuid import UUID
 
-from src.domain.models.product import Product
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from src.application.use_cases.adjust_stock import AdjustStock
+from src.application.use_cases.cancel_sale import CancelSale
+from src.application.use_cases.errors import ConflictError, NotFoundError
+from src.application.use_cases.manage_catalog import (
+    AddVariant,
+    CreateProduct,
+    VariantInput,
+    margin_from_price,
+)
 from src.domain.models.category import Category
-from src.infrastructure.persistence.mariadb_product_repository import MariadbProductRepository
-from src.infrastructure.persistence.mariadb_category_repository import MariaDbCategoryRepository
+from src.domain.models.payment_method import PaymentMethod
+from src.domain.models.product import DEFAULT_VARIANT_LABEL, Product
+from src.domain.models.unit import DEFAULT_UNIT, allows_fraction, normalize_unit, to_quantity
+from src.domain.ports.category_repository import CategoryRepository
+from src.domain.ports.payment_method_repository import PaymentMethodRepository
+from src.domain.ports.product_repository import ProductRepository, VariantRepository
+from src.domain.ports.stock_movement_repository import StockMovementRepository
 from src.infrastructure.persistence.mariadb_sale_repository import MariadbSaleRepository
 from src.infrastructure.persistence.mariadb_user_repository import MariadbUserRepository
 from src.infrastructure.web.dependencies import (
     get_category_repo,
+    get_payment_method_repo,
     get_product_repo,
     get_sale_repo,
     get_session,
+    get_stock_movement_repo,
     get_user_repo,
+    get_variant_repo,
     require_admin,
     require_auth,
+)
+from src.infrastructure.web.schemas import (
+    VariantAdminResponse,
+    VariantResponse,
+    parse_decimal,
+    variant_to_admin_response,
+    variant_view_to_response,
 )
 
 router = APIRouter(prefix="/api", tags=["admin"])
@@ -47,48 +76,89 @@ router = APIRouter(prefix="/api", tags=["admin"])
 
 class ProductResponse(BaseModel):
     id: int
-    barcode: str
     name: str
-    current_cost: str
-    margin_percent: str
-    current_price: str
-    stock: int
-    min_stock: int
     category_id: Optional[int]
+    is_active: bool
+    variants: list[VariantAdminResponse]
+
+
+class VariantCreateRequest(BaseModel):
+    current_cost: str
+    margin_percent: str = "30"
+    final_price: Optional[str] = Field(None, description="Si se envía, tiene prioridad sobre el margen.")
+    label: str = DEFAULT_VARIANT_LABEL
+    barcode: Optional[str] = None
+    unit: str = DEFAULT_UNIT
+    min_stock: str = "0"
+    initial_stock: str = Field("0", description="Se registra como movimiento RESTOCK.")
 
 
 class ProductCreateRequest(BaseModel):
-    barcode: str
     name: str
-    current_cost: str
-    margin_percent: str = "30.00"
-    final_price: Optional[str] = None  # si se envía, tiene prioridad sobre margin_percent
-    stock: int = 0
-    min_stock: int = 0
     category_id: Optional[int] = None
+    variants: list[VariantCreateRequest] = Field(..., min_length=1)
 
 
 class ProductUpdateRequest(BaseModel):
     name: Optional[str] = None
+    category_id: Optional[int] = None
+    clear_category: bool = False
+
+
+class VariantUpdateRequest(BaseModel):
+    label: Optional[str] = None
+    barcode: Optional[str] = None
+    clear_barcode: bool = False
+    unit: Optional[str] = None
     current_cost: Optional[str] = None
     margin_percent: Optional[str] = None
-    final_price: Optional[str] = None  # si se envía, tiene prioridad sobre margin_percent
-    stock: Optional[int] = None
-    min_stock: Optional[int] = None
-    category_id: Optional[int] = None
+    final_price: Optional[str] = None
+    min_stock: Optional[str] = None
+    is_active: Optional[bool] = None
+
+
+class StockMovementRequest(BaseModel):
+    movement_type: str = Field(..., description="RESTOCK | ADJUSTMENT")
+    quantity_delta: Optional[str] = Field(None, description="Variación (+/−).")
+    target_stock: Optional[str] = Field(None, description="Stock final (solo ADJUSTMENT).")
+    note: Optional[str] = None
+
+
+class StockMovementResponse(BaseModel):
+    id: Optional[int]
+    variant_id: int
+    movement_type: str
+    quantity_delta: str
+    note: Optional[str]
+    created_at: str
 
 
 class CategoryResponse(BaseModel):
     id: int
     name: str
+    is_active: bool
 
 
-class CategoryCreateRequest(BaseModel):
+class CategoryRequest(BaseModel):
     name: str
 
 
-class CategoryUpdateRequest(BaseModel):
+class PaymentMethodRequest(BaseModel):
+    code: str
     name: str
+    is_active: bool = True
+
+
+class PaymentMethodUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    is_active: Optional[bool] = None
+
+
+class PaymentMethodResponse(BaseModel):
+    id: int
+    code: str
+    name: str
+    is_active: bool
 
 
 class UserResponse(BaseModel):
@@ -102,38 +172,50 @@ class UserResponse(BaseModel):
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _margin_from_price(cost: Decimal, price: Decimal) -> Decimal:
-    """Calcula el margen exacto que produce ``price`` dado ``cost``.
-
-    Usa aritmética Decimal de alta precisión y redondea a 4 decimales
-    (Numeric(15,4)) para garantizar que ``cost * (1 + margin/100)``
-    vuelva al mismo centavo via ROUND_HALF_UP.
-
-    Args:
-        cost: Costo del producto.
-        price: Precio final deseado.
-
-    Returns:
-        Margen en porcentaje redondeado a 4 decimales.
-    """
-    if cost == Decimal("0"):
-        return Decimal("0.0000")
-    margin = ((price / cost) - Decimal("1")) * Decimal("100")
-    return margin.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
-
-
 def _product_to_response(p: Product) -> ProductResponse:
+    """Serializa un producto con sus variantes."""
     return ProductResponse(
         id=p.id,
-        barcode=p.barcode,
         name=p.name,
-        current_cost=str(p.current_cost),
-        margin_percent=str(p.margin_percent),
-        current_price=str(p.current_price.amount),
-        stock=p.stock,
-        min_stock=p.min_stock,
         category_id=p.category_id,
+        is_active=p.is_active,
+        variants=[variant_to_admin_response(v) for v in p.variants],
     )
+
+
+def _variant_input(body: VariantCreateRequest) -> VariantInput:
+    """Convierte el request de alta de variante en ``VariantInput``."""
+    return VariantInput(
+        current_cost=parse_decimal(body.current_cost, "current_cost"),
+        margin_percent=parse_decimal(body.margin_percent, "margin_percent"),
+        final_price=parse_decimal(body.final_price, "final_price"),
+        label=body.label,
+        barcode=body.barcode,
+        unit=body.unit,
+        min_stock=parse_decimal(body.min_stock, "min_stock"),
+        initial_stock=parse_decimal(body.initial_stock, "initial_stock"),
+    )
+
+
+def _bad_request(session: Session, exc: Exception) -> HTTPException:
+    """Hace rollback y construye la respuesta HTTP según el tipo de error."""
+    session.rollback()
+    if isinstance(exc, NotFoundError):
+        return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    if isinstance(exc, ConflictError):
+        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+
+def _get_product_or_404(repo: ProductRepository, product_id: int) -> Product:
+    """Obtiene el producto o responde 404."""
+    product = repo.get_by_id(product_id)
+    if product is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Producto id={product_id} no encontrado.",
+        )
+    return product
 
 
 # ---------------------------------------------------------------------------
@@ -142,43 +224,54 @@ def _product_to_response(p: Product) -> ProductResponse:
 
 @router.get("/products", response_model=list[ProductResponse])
 def list_products(
-    product_repo: MariadbProductRepository = Depends(get_product_repo),
+    include_inactive: bool = Query(False),
+    product_repo: ProductRepository = Depends(get_product_repo),
     _auth: dict = Depends(require_auth),
 ):
-    """Lista todos los productos del catálogo ordenados por nombre."""
-    return [_product_to_response(p) for p in product_repo.list_all()]
+    """Lista los productos con sus variantes, ordenados por nombre."""
+    return [
+        _product_to_response(p)
+        for p in product_repo.list_all(include_inactive=include_inactive)
+    ]
+
+
+@router.get("/products/low-stock", response_model=list[VariantResponse])
+def list_low_stock(
+    variant_repo: VariantRepository = Depends(get_variant_repo),
+    _auth: dict = Depends(require_auth),
+):
+    """Lista las variantes activas con stock en nivel crítico."""
+    return [variant_view_to_response(v) for v in variant_repo.list_low_stock()]
+
+
+@router.get("/products/{product_id}", response_model=ProductResponse)
+def get_product(
+    product_id: int,
+    product_repo: ProductRepository = Depends(get_product_repo),
+    _auth: dict = Depends(require_auth),
+):
+    """Retorna un producto con todas sus variantes."""
+    return _product_to_response(_get_product_or_404(product_repo, product_id))
 
 
 @router.post("/products", response_model=ProductResponse, status_code=status.HTTP_201_CREATED)
 def create_product(
     body: ProductCreateRequest,
     session: Session = Depends(get_session),
-    product_repo: MariadbProductRepository = Depends(get_product_repo),
+    product_repo: ProductRepository = Depends(get_product_repo),
+    movement_repo: StockMovementRepository = Depends(get_stock_movement_repo),
     _auth: dict = Depends(require_admin),
 ):
-    """Crea un nuevo producto en el catálogo."""
+    """Crea un producto con sus variantes; el stock inicial se registra como RESTOCK."""
+    specs = [_variant_input(v) for v in body.variants]
     try:
-        cost = Decimal(body.current_cost)
-        if body.final_price is not None:
-            margin = _margin_from_price(cost, Decimal(body.final_price))
-        else:
-            margin = Decimal(body.margin_percent)
-        product = Product(
-            barcode=body.barcode,
-            name=body.name,
-            current_cost=cost,
-            margin_percent=margin,
-            stock=body.stock,
-            min_stock=body.min_stock,
-            category_id=body.category_id,
+        product = CreateProduct(product_repo, movement_repo).execute(
+            name=body.name, variants=specs, category_id=body.category_id
         )
-        saved = product_repo.save(product)
         session.commit()
-    except (ValueError, Exception) as exc:
-        session.rollback()
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
-    return _product_to_response(saved)
+    except (ValueError, NotFoundError) as exc:
+        raise _bad_request(session, exc) from exc
+    return _product_to_response(product)
 
 
 @router.put("/products/{product_id}", response_model=ProductResponse)
@@ -186,54 +279,211 @@ def update_product(
     product_id: int,
     body: ProductUpdateRequest,
     session: Session = Depends(get_session),
-    product_repo: MariadbProductRepository = Depends(get_product_repo),
+    product_repo: ProductRepository = Depends(get_product_repo),
     _auth: dict = Depends(require_admin),
 ):
-    """Actualiza campos de un producto existente."""
-    product = product_repo.get_by_id(product_id)
-    if product is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Producto id={product_id} no encontrado.",
-        )
-
+    """Edita la ficha del producto (nombre y categoría)."""
+    product = _get_product_or_404(product_repo, product_id)
     try:
         if body.name is not None:
-            product.name = body.name
-        if body.current_cost is not None:
-            product.update_cost(Decimal(body.current_cost))
-        # final_price tiene prioridad sobre margin_percent
-        if body.final_price is not None:
-            new_cost = Decimal(body.current_cost) if body.current_cost is not None else product.current_cost
-            product.update_margin(_margin_from_price(new_cost, Decimal(body.final_price)))
-        elif body.margin_percent is not None:
-            product.update_margin(Decimal(body.margin_percent))
-        if body.stock is not None:
-            product.stock = body.stock
-        if body.min_stock is not None:
-            product.min_stock = body.min_stock
-        if body.category_id is not None:
+            name = body.name.strip()
+            if not name:
+                raise ValueError("El nombre del producto no puede estar vacío.")
+            product.name = name
+        if body.clear_category:
+            product.category_id = None
+        elif body.category_id is not None:
             product.category_id = body.category_id
-
-        saved = product_repo.save(product)
+        product_repo.save(product)
         session.commit()
     except ValueError as exc:
-        session.rollback()
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
-    return _product_to_response(saved)
+        raise _bad_request(session, exc) from exc
+    return _product_to_response(product)
 
 
 @router.delete("/products/{product_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_product(
     product_id: int,
     session: Session = Depends(get_session),
-    product_repo: MariadbProductRepository = Depends(get_product_repo),
+    product_repo: ProductRepository = Depends(get_product_repo),
     _auth: dict = Depends(require_admin),
 ):
-    """Elimina un producto del catálogo."""
-    product_repo.delete(product_id)
-    session.commit()
+    """Baja lógica del producto y sus variantes (se conserva el historial)."""
+    product = _get_product_or_404(product_repo, product_id)
+    product.deactivate()
+    try:
+        product_repo.save(product)
+        session.commit()
+    except ValueError as exc:
+        raise _bad_request(session, exc) from exc
+
+
+# ---------------------------------------------------------------------------
+# Variantes
+# ---------------------------------------------------------------------------
+
+@router.post(
+    "/products/{product_id}/variants",
+    response_model=VariantAdminResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def add_variant(
+    product_id: int,
+    body: VariantCreateRequest,
+    session: Session = Depends(get_session),
+    product_repo: ProductRepository = Depends(get_product_repo),
+    movement_repo: StockMovementRepository = Depends(get_stock_movement_repo),
+    _auth: dict = Depends(require_admin),
+):
+    """Agrega una variante a un producto existente."""
+    spec = _variant_input(body)
+    try:
+        variant = AddVariant(product_repo, movement_repo).execute(product_id, spec)
+        session.commit()
+    except (ValueError, NotFoundError) as exc:
+        raise _bad_request(session, exc) from exc
+    return variant_to_admin_response(variant)
+
+
+@router.put("/variants/{variant_id}", response_model=VariantAdminResponse)
+def update_variant(
+    variant_id: int,
+    body: VariantUpdateRequest,
+    session: Session = Depends(get_session),
+    product_repo: ProductRepository = Depends(get_product_repo),
+    variant_repo: VariantRepository = Depends(get_variant_repo),
+    _auth: dict = Depends(require_admin),
+):
+    """Edita una variante. El stock no se edita aquí: usar stock-movements."""
+    view = variant_repo.get_by_id(variant_id)
+    if view is None:
+        raise HTTPException(status_code=404, detail=f"Variante id={variant_id} no encontrada.")
+    variant = view.variant
+    try:
+        if body.label is not None:
+            label = body.label.strip() or DEFAULT_VARIANT_LABEL
+            if len(label) > 150:
+                raise ValueError("La descripción de la variante no puede superar 150 caracteres.")
+            variant.label = label
+        if body.clear_barcode:
+            variant.barcode = None
+        elif body.barcode is not None:
+            barcode = body.barcode.strip() or None
+            if barcode is not None and len(barcode) > 50:
+                raise ValueError("El código de barras no puede superar 50 caracteres.")
+            variant.barcode = barcode
+        if body.unit is not None:
+            new_unit = normalize_unit(body.unit)
+            if not allows_fraction(new_unit) and any(
+                q != q.to_integral_value() for q in (variant.stock, variant.min_stock)
+            ):
+                raise ValueError(
+                    f"No se puede pasar a '{new_unit}': el stock actual es fraccionario."
+                )
+            variant.unit = new_unit
+        if body.current_cost is not None:
+            variant.update_cost(parse_decimal(body.current_cost, "current_cost"))
+        if body.final_price is not None:
+            variant.update_margin(
+                margin_from_price(
+                    variant.current_cost, parse_decimal(body.final_price, "final_price")
+                )
+            )
+        elif body.margin_percent is not None:
+            variant.update_margin(parse_decimal(body.margin_percent, "margin_percent"))
+        if body.min_stock is not None:
+            min_stock = to_quantity(parse_decimal(body.min_stock, "min_stock"))
+            if min_stock < 0:
+                raise ValueError("El stock mínimo no puede ser negativo.")
+            variant.min_stock = min_stock
+        if body.is_active is not None:
+            variant.is_active = body.is_active
+        product_repo.save_variant(variant)
+        session.commit()
+    except ValueError as exc:
+        raise _bad_request(session, exc) from exc
+    return variant_to_admin_response(variant)
+
+
+@router.delete("/variants/{variant_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_variant(
+    variant_id: int,
+    session: Session = Depends(get_session),
+    product_repo: ProductRepository = Depends(get_product_repo),
+    variant_repo: VariantRepository = Depends(get_variant_repo),
+    _auth: dict = Depends(require_admin),
+):
+    """Baja lógica de una variante (si es la última activa, baja también el producto)."""
+    view = variant_repo.get_by_id(variant_id)
+    if view is None:
+        raise HTTPException(status_code=404, detail=f"Variante id={variant_id} no encontrada.")
+    product = _get_product_or_404(product_repo, view.variant.product_id)
+    for variant in product.variants:
+        if variant.id == variant_id:
+            variant.is_active = False
+    if not product.active_variants:
+        product.is_active = False
+    try:
+        product_repo.save(product)
+        session.commit()
+    except ValueError as exc:
+        raise _bad_request(session, exc) from exc
+
+
+@router.get("/variants/{variant_id}/stock-movements", response_model=list[StockMovementResponse])
+def list_stock_movements(
+    variant_id: int,
+    limit: int = Query(200, ge=1, le=1000),
+    movement_repo: StockMovementRepository = Depends(get_stock_movement_repo),
+    _auth: dict = Depends(require_auth),
+):
+    """Historial de movimientos de stock de una variante (más recientes primero)."""
+    return [
+        StockMovementResponse(
+            id=m.id,
+            variant_id=m.variant_id,
+            movement_type=m.movement_type.value,
+            quantity_delta=str(m.quantity_delta),
+            note=m.note,
+            created_at=m.created_at.isoformat(),
+        )
+        for m in movement_repo.list_by_variant(variant_id, limit=limit)
+    ]
+
+
+@router.post(
+    "/variants/{variant_id}/stock-movements",
+    response_model=StockMovementResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_stock_movement(
+    variant_id: int,
+    body: StockMovementRequest,
+    session: Session = Depends(get_session),
+    variant_repo: VariantRepository = Depends(get_variant_repo),
+    movement_repo: StockMovementRepository = Depends(get_stock_movement_repo),
+    _auth: dict = Depends(require_admin),
+):
+    """Registra una reposición (RESTOCK) o un ajuste (ADJUSTMENT) de stock."""
+    try:
+        movement = AdjustStock(variant_repo, movement_repo).execute(
+            variant_id=variant_id,
+            movement_type=body.movement_type,
+            quantity_delta=parse_decimal(body.quantity_delta, "quantity_delta"),
+            target_stock=parse_decimal(body.target_stock, "target_stock"),
+            note=body.note,
+        )
+        session.commit()
+    except (ValueError, NotFoundError) as exc:
+        raise _bad_request(session, exc) from exc
+    return StockMovementResponse(
+        id=movement.id,
+        variant_id=movement.variant_id,
+        movement_type=movement.movement_type.value,
+        quantity_delta=str(movement.quantity_delta),
+        note=movement.note,
+        created_at=movement.created_at.isoformat(),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -242,66 +492,122 @@ def delete_product(
 
 @router.get("/categories", response_model=list[CategoryResponse])
 def list_categories(
-    category_repo: MariaDbCategoryRepository = Depends(get_category_repo),
+    include_inactive: bool = Query(False),
+    category_repo: CategoryRepository = Depends(get_category_repo),
     _auth: dict = Depends(require_auth),
 ):
-    """Lista todas las categorías disponibles."""
-    return [CategoryResponse(id=c.id, name=c.name) for c in category_repo.list_all()]
+    """Lista las categorías (por defecto solo activas)."""
+    return [
+        CategoryResponse(id=c.id, name=c.name, is_active=c.is_active)
+        for c in category_repo.list_all(include_inactive=include_inactive)
+    ]
 
 
 @router.post("/categories", response_model=CategoryResponse, status_code=status.HTTP_201_CREATED)
 def create_category(
-    body: CategoryCreateRequest,
+    body: CategoryRequest,
     session: Session = Depends(get_session),
-    category_repo: MariaDbCategoryRepository = Depends(get_category_repo),
+    category_repo: CategoryRepository = Depends(get_category_repo),
     _auth: dict = Depends(require_admin),
 ):
-    """Crea una nueva categoría."""
+    """Crea una categoría."""
     try:
-        category = Category(name=body.name.strip())
-        saved = category_repo.save(category)
+        saved = category_repo.save(Category(name=body.name.strip()))
         session.commit()
     except ValueError as exc:
-        session.rollback()
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
-    return CategoryResponse(id=saved.id, name=saved.name)
+        raise _bad_request(session, exc) from exc
+    return CategoryResponse(id=saved.id, name=saved.name, is_active=saved.is_active)
 
 
 @router.put("/categories/{category_id}", response_model=CategoryResponse)
 def update_category(
     category_id: int,
-    body: CategoryUpdateRequest,
+    body: CategoryRequest,
     session: Session = Depends(get_session),
-    category_repo: MariaDbCategoryRepository = Depends(get_category_repo),
+    category_repo: CategoryRepository = Depends(get_category_repo),
     _auth: dict = Depends(require_admin),
 ):
-    """Actualiza el nombre de una categoría existente."""
+    """Renombra una categoría."""
     try:
-        category = Category(name=body.name.strip(), id=category_id)
-        saved = category_repo.save(category)
+        saved = category_repo.save(Category(name=body.name.strip(), id=category_id))
         session.commit()
     except ValueError as exc:
-        session.rollback()
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
-    return CategoryResponse(id=saved.id, name=saved.name)
+        raise _bad_request(session, exc) from exc
+    return CategoryResponse(id=saved.id, name=saved.name, is_active=saved.is_active)
 
 
 @router.delete("/categories/{category_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_category(
     category_id: int,
     session: Session = Depends(get_session),
-    category_repo: MariaDbCategoryRepository = Depends(get_category_repo),
+    category_repo: CategoryRepository = Depends(get_category_repo),
     _auth: dict = Depends(require_admin),
 ):
-    """Elimina una categoría. Los productos asociados quedan sin categoría (SET NULL)."""
+    """Baja lógica de una categoría."""
     category_repo.delete(category_id)
     session.commit()
 
 
 # ---------------------------------------------------------------------------
-# Ventas — cancelación
+# Medios de pago
+# ---------------------------------------------------------------------------
+
+def _pm_response(m: PaymentMethod) -> PaymentMethodResponse:
+    """Serializa un medio de pago."""
+    return PaymentMethodResponse(id=m.id, code=m.code, name=m.name, is_active=m.is_active)
+
+
+@router.post(
+    "/payment-methods",
+    response_model=PaymentMethodResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_payment_method(
+    body: PaymentMethodRequest,
+    session: Session = Depends(get_session),
+    pm_repo: PaymentMethodRepository = Depends(get_payment_method_repo),
+    _auth: dict = Depends(require_admin),
+):
+    """Crea un medio de pago (el código ``CASH`` está reservado al efectivo)."""
+    try:
+        method = pm_repo.save(
+            PaymentMethod(code=body.code, name=body.name, is_active=body.is_active)
+        )
+        session.commit()
+    except ValueError as exc:
+        raise _bad_request(session, exc) from exc
+    return _pm_response(method)
+
+
+@router.put("/payment-methods/{payment_method_id}", response_model=PaymentMethodResponse)
+def update_payment_method(
+    payment_method_id: int,
+    body: PaymentMethodUpdateRequest,
+    session: Session = Depends(get_session),
+    pm_repo: PaymentMethodRepository = Depends(get_payment_method_repo),
+    _auth: dict = Depends(require_admin),
+):
+    """Renombra o habilita/deshabilita un medio de pago (el código no cambia)."""
+    method = pm_repo.get_by_id(payment_method_id)
+    if method is None:
+        raise HTTPException(status_code=404, detail="Medio de pago no encontrado.")
+    try:
+        if body.name is not None:
+            name = body.name.strip()
+            if not name or len(name) > 80:
+                raise ValueError("El nombre debe tener entre 1 y 80 caracteres.")
+            method.name = name
+        if body.is_active is not None:
+            method.is_active = body.is_active
+        pm_repo.save(method)
+        session.commit()
+    except ValueError as exc:
+        raise _bad_request(session, exc) from exc
+    return _pm_response(method)
+
+
+# ---------------------------------------------------------------------------
+# Ventas — anulación
 # ---------------------------------------------------------------------------
 
 @router.delete("/sales/{sale_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -310,22 +616,23 @@ def cancel_sale(
     sale_repo: MariadbSaleRepository = Depends(get_sale_repo),
     _auth: dict = Depends(require_admin),
 ):
-    """Cancela una venta y restaura el stock de sus ítems.
-
-    Operación de soft delete: marca la venta como cancelada y revierte
-    el stock. Solo accesible por ADMIN.
+    """Anula una venta y repone el stock (movimientos SALE_CANCEL).
 
     Raises:
-        HTTPException 404: Si la venta no existe.
-        HTTPException 409: Si la venta ya está cancelada.
+        HTTPException 400: UUID inválido.
+        HTTPException 404: La venta no existe.
+        HTTPException 409: La venta ya estaba anulada.
     """
     try:
-        sale_repo.cancel_sale(UUID(sale_id))
+        uuid = UUID(sale_id)
     except ValueError as exc:
-        msg = str(exc)
-        if "no encontrada" in msg:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=msg) from exc
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=msg) from exc
+        raise HTTPException(status_code=400, detail="Identificador de venta inválido.") from exc
+    try:
+        CancelSale(sale_repo).execute(uuid)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -337,9 +644,8 @@ def list_users(
     user_repo: MariadbUserRepository = Depends(get_user_repo),
     _auth: dict = Depends(require_admin),
 ):
-    """Lista todos los usuarios del sistema (solo accesible por ADMIN)."""
-    users = user_repo.list_active()
+    """Lista los usuarios activos (solo ADMIN)."""
     return [
         UserResponse(id=u.id, name=u.name, role=u.role.value, is_active=u.is_active)
-        for u in users
+        for u in user_repo.get_all_active()
     ]

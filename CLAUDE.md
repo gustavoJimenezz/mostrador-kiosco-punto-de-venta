@@ -12,7 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Sistema POS (Point-of-Sale) para kioscos en Argentina. Aplicación web (FastAPI + React) desplegada en un servidor central con MariaDB como única base de datos, soporte multi-terminal y seguimiento de historial de precios ante inflación. El proyecto está en fase de desarrollo inicial (solo documentación en el primer commit; el código fuente aún no existe).
+Sistema POS (Point-of-Sale) genérico para comercios minoristas en Argentina (kiosco, almacén, verdulería, fiambrería, ferretería, indumentaria, etc.). Aplicación web (FastAPI + React) desplegada en un servidor central con MariaDB como única base de datos, soporte multi-terminal y seguimiento de historial de precios ante inflación. El catálogo se modela como `products` (ficha) + `product_variants` (SKU vendible con unidad, costo, margen y stock); `store_settings.business_mode` (SIMPLE | VARIANTS | WEIGHTED) solo adapta la presentación del POS. Esquema completo en `doc/aspectos-tecnicos.md`.
 
 ## Stack Tecnológico
 
@@ -52,8 +52,12 @@ alembic/              # Migraciones de DB
 ## Reglas Críticas de Negocio
 
 - **Aritmética monetaria:** Usar siempre `decimal.Decimal` con `ROUND_HALF_UP`. Nunca `float` para precios o costos en ARS.
-- **Precio histórico inmutable:** `sale_items.price_at_sale` guarda el precio en el momento de venta. Nunca recalcular retroactivamente.
-- **Atomicidad en ventas:** El cierre de una venta (descuento de stock + registro de venta + movimiento de caja) debe ejecutarse en una sola transacción de DB. O todo, o nada.
+- **Precio y costo histórico inmutables:** `sale_items.price_at_sale` y `sale_items.cost_at_sale` se fijan en el servidor al vender. Nunca recalcular retroactivamente; la rentabilidad usa `cost_at_sale`.
+- **Atomicidad en ventas:** Una venta (cabecera + ítems + pagos + descuento de stock + `stock_movements`) se ejecuta en una sola transacción de DB. O todo, o nada.
+- **Cantidades:** `Decimal` con 3 decimales (`NUMERIC(12,3)`). La `unit` de la variante define si admite fracción (KG, GR, LT, ML, MT, CM, M2); el resto solo enteros (`src/domain/models/unit.py`).
+- **Stock solo vía movimientos:** Todo cambio de `product_variants.stock` registra un `stock_movement` (SALE, SALE_CANCEL, RESTOCK, ADJUSTMENT). Nunca editar el stock directamente.
+- **Pagos mixtos:** Medios de pago configurables (`payment_methods`). `sum(sale_payments.amount) == sales.total_amount`; el vuelto no se persiste. Solo el código `CASH` suma al efectivo esperado del arqueo.
+- **Baja lógica:** productos, variantes, categorías y medios de pago se desactivan (`is_active = 0`); las FK de historial son `ON DELETE RESTRICT`.
 - **Servidor central:** MariaDB es la única base de datos (sin SQLite ni sincronización local). `DATABASE_URL` es obligatoria y debe ser `mysql+pymysql://`; la app no arranca sin ella. Las cajas son navegadores; sin conexión al servidor no operan.
 - **UI no bloqueante:** Usar `QThread`/Worker para consultas a la DB. Si el hilo principal se bloquea, el lector de barras puede perder caracteres.
 
@@ -81,7 +85,7 @@ alembic/              # Migraciones de DB
 ### Base de Datos
 - Migraciones Alembic solo para MariaDB (no agregar ramas por dialecto).
 - Las migraciones se aplican con `poetry run alembic upgrade head` antes de iniciar el servidor; la app solo verifica que el esquema esté al día y no arranca si no lo está.
-- Índice en `products.barcode` (búsqueda por EAN-13).
+- Índice único en `product_variants.barcode` (búsqueda por EAN-13; nullable para productos sin código).
 - FullText Index en `products.name` (búsqueda fuzzy por nombre).
 - Meta de performance: búsqueda por nombre < 50ms con 5,000 registros.
 - Usar rutas UNC para impresoras térmicas en Windows (`\\localhost\Ticketera`).
