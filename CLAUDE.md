@@ -80,7 +80,7 @@ tests/                   # Vacío: se reescribirá con tests de endpoints
 ### Frontend (React + TypeScript)
 - **Referencia:** `frontend-backup/` define el aspecto y las secciones a replicar; no se edita. Plan en `doc/plan-frontend-nuevo.md`.
 - **Estilos:** variables CSS de la paleta documentada (índigo `#4f46e5` como primario, verde `#059669` para total/cobro, rojo `#dc2626` para acciones destructivas). Sin librerías de UI.
-- **Contrato:** los tipos TS se derivan de `doc/architecture/API-CONTRACT.md` y viven en un único módulo compartido (no tipos duplicados por página).
+- **Contrato:** los tipos TS se derivan de `doc/architecture/API-CONTRACT.md`. Cada feature declara los suyos en `features/<feature>/types.ts`; los usados por más de un dominio van en `shared/types/`. Un mismo contrato nunca se define dos veces.
 - **Números:** montos y cantidades viajan como `string`. Nunca `parseFloat` para dinero: usar enteros escalados (centavos / milésimas) con redondeo HALF_UP idéntico al servidor (subtotal por línea redondeado, total = suma de subtotales).
 - **Variantes y unidades:** el POS opera sobre `variant_id`; las unidades fraccionables (KG, GR, LT, ML, MT, CM, M2) admiten 3 decimales. `business_mode` solo cambia la presentación.
 - **Pagos:** medios de pago desde `GET /api/payment-methods` (nunca hardcodeados); `payments[]` debe sumar exactamente el total; el vuelto se calcula en el cliente y no se envía.
@@ -89,6 +89,36 @@ tests/                   # Vacío: se reescribirá con tests de endpoints
 - **Fechas:** usar fecha local (no `toISOString()`, que es UTC).
 - **Errores:** mostrar `detail` del backend; si es una lista (422 de Pydantic), formatear sus `msg`.
 - `node_modules/` y `dist/` no se versionan.
+
+### Arquitectura y diseño del frontend (obligatorio al crear `frontend_trade_manager/`)
+
+Estas reglas rigen **toda la construcción del frontend nuevo**. Cada vista, componente, hook o servicio que se cree en `frontend_trade_manager/` debe respetarlas.
+
+**Principio rector:** priorizar **simplicidad, cohesión local y límites explícitos** antes que abstracciones prematuras. Lo que se usa en un solo lugar queda cerca de donde se usa. Se extrae a un módulo compartido solo cuando hay repetición real o una frontera de dominio clara.
+
+**Estructura de carpetas (`frontend_trade_manager/src/`):** organización modular por *features* (dominios) y una capa compartida mínima.
+
+```text
+src/
+├── app/                  # Providers globales, router, layout raíz, configuración de app
+├── features/             # Módulos por dominio/funcionalidad (ej. auth, pos, cash, catalog)
+│   └── <feature>/
+│       ├── components/   # Componentes específicos del feature
+│       ├── hooks/        # Hooks del feature (orquestación y estado de UI/query)
+│       ├── services/     # Llamadas HTTP / adaptadores de datos del feature
+│       ├── types.ts      # Tipos y contratos propios del feature
+│       └── index.ts      # API pública del feature (barrel export controlado)
+├── shared/               # Utilidades, hooks y componentes agnósticos al dominio
+│   ├── components/       # UI base reutilizable (Button, Modal, Input, etc.)
+│   ├── hooks/            # Hooks genéricos (useDebounce, useDisclosure, etc.)
+│   ├── lib/              # Clientes base (ej. httpClient), helpers puros
+│   └── types/            # Tipos compartidos cross-domain
+└── main.tsx
+```
+
+- Un feature se consume desde afuera **solo a través de su `index.ts`**. No se importan archivos internos de otro feature.
+- `shared/` no conoce ningún feature: no importa nada de `features/`.
+- Las llamadas HTTP de un feature viven en sus `services/` y usan el cliente base de `shared/lib/`. Los componentes no llaman a `fetch` directamente.
 
 ### Base de Datos
 - Migraciones Alembic solo para MariaDB (no agregar ramas por dialecto).
