@@ -1,0 +1,65 @@
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+/* Paleta (doc/plan-frontend-nuevo.md §2) */
+:root {
+  --surface: #f9fafb;
+  --surface-card: #ffffff;
+  --surface-input: #ffffff;
+  --surface-hover: #eef2ff;
+  --primary: #4f46e5;
+  --primary-hover: #4338ca;
+  --primary-light: #eef2ff;
+  --text-primary: #374151;
+  --text-secondary: #6b7280;
+  --text-hint: #9ca3af;
+  --text-on-primary: #ffffff;
+  --border: #e5e7eb;
+  --border-focus: #4f46e5;
+  --success: #059669;
+  --success-hover: #047857;
+  --success-light: #d1fae5;
+  --danger: #dc2626;
+  --danger-hover: #b91c1c;
+  --danger-light: #fee2e2;
+  --warning: #d97706;
+  --warning-hover: #b45309;
+  --warning-amber: #ca8a04;
+  --warning-light: #fef9c3;
+  --teal: #0f766e;
+  --teal-hover: #0d9488;
+  --btn-sec-bg: #e2e8f0;
+  --btn-sec-text: #334155;
+  --btn-sec-hover: #cbd5e1;
+  --info: #1d4ed8;
+  --info-surface: #f0f9ff;
+  --info-border: #bae6fd;
+  --info-text: #0c4a6e;
+  --accent-violet: #7c3aed;
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --header-height: 48px;
+}
+
+body {
+  font-family: "Segoe UI", "Ubuntu", system-ui, sans-serif;
+  background: var(--surface);
+  color: var(--text-primary);
+  font-size: 14px;
+  height: 100vh;
+  overflow: hidden;
+}
+
+#root {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.placeholder {
+  margin: auto;
+  text-align: center;
+  color: var(--text-secondary);
+}
+.placeholder h1 { color: var(--primary); margin-bottom: 8px; }

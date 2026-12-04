@@ -2,7 +2,7 @@
 
 El frontend anterior está en `frontend-backup/`. Usaba el contrato viejo de la API (un solo medio de pago, cantidades enteras, sin variantes).
 
-El frontend nuevo va en `frontend/` y conserva el **aspecto** y las **secciones** del backup, pero consume la API actual descrita en `doc/architecture/API-CONTRACT.md`.
+El frontend nuevo va en `frontend_trade_manager/` y conserva el **aspecto** y las **secciones** del backup, pero consume la API actual descrita en `doc/architecture/API-CONTRACT.md`.
 
 ## 1. Stack
 

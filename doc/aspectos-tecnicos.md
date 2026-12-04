@@ -28,7 +28,7 @@ kiosco_pos/
 │   │   ├── persistence/       # SQLAlchemy Core + MariaDB (mapeo imperativo)
 │   │   ├── web/               # FastAPI: app, dependencias, routers (/api)
 │   │   ├── importers/         # Importación masiva de listas de proveedores
-├── frontend/                  # SPA React (Vite) servida por FastAPI
+├── frontend_trade_manager/    # SPA React (Vite) servida por FastAPI
 ├── web_main.py                # Punto de entrada (uvicorn)
 ├── tests/                     # Unitarios (repos en memoria) + integración contra MariaDB
 ├── alembic/                   # Migraciones de DB
@@ -223,7 +223,7 @@ Procesamiento y Performance
 Polars: Reemplaza a Pandas. Para un kiosco que recibe una lista de precios de 10,000 productos de un proveedor, Polars procesa ese archivo usando todos los núcleos del procesador. Lo que en Excel tarda un minuto, en Polars tarda milisegundos.
 
 Distribución y Despliegue
-v2.0 (vigente): la aplicación se despliega en un servidor (FastAPI + uvicorn con POS_WORKERS workers, MariaDB y el bundle de frontend/dist). Las cajas solo necesitan un navegador. Nuitka e Inno Setup quedan deprecados; se conservan abajo como referencia de la v1 desktop.
+v2.0 (vigente): la aplicación se despliega en un servidor (FastAPI + uvicorn con POS_WORKERS workers, MariaDB y el bundle de frontend_trade_manager/dist). Las cajas solo necesitan un navegador. Nuitka e Inno Setup quedan deprecados; se conservan abajo como referencia de la v1 desktop.
 
 [Deprecado — v1 desktop] Nuitka: No es un simple "empaquetador" como PyInstaller. Nuitka compila el código Python a C++. Esto da dos beneficios:
 

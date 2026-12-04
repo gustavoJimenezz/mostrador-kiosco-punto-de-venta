@@ -25,7 +25,7 @@ Sistema POS (Point-of-Sale) genérico para comercios minoristas en Argentina (ki
 | Base de datos | MariaDB | InnoDB; única base, servidor central multi-terminal |
 | Migraciones | Alembic | Esquema base `0001_generic` |
 | Importación masiva | `csv` + `openpyxl` | Polars descartado (CPU sin AVX2) |
-| Frontend | React 18 + TypeScript (strict) + Vite | Carpeta `frontend/` (nueva); estado con Zustand; tests con Vitest |
+| Frontend | React 18 + TypeScript (strict) + Vite | Carpeta `frontend_trade_manager/` (nueva); estado con Zustand; tests con Vitest |
 
 ## Arquitectura Hexagonal (Ports & Adapters)
 
@@ -43,7 +43,7 @@ backend_trade_manager/
     └── web/             # app.py (composition root), dependencies.py, schemas.py, routers/
 web_main.py              # Punto de entrada (uvicorn)
 alembic/                 # Migraciones de DB
-frontend/                # SPA React + TS (nueva, en construcción)
+frontend_trade_manager/  # SPA React + TS (nueva, en construcción)
 frontend-backup/         # Frontend anterior: SOLO referencia visual y funcional, no se modifica
 tests/                   # Vacío: se reescribirá con tests de endpoints
 ```
@@ -113,8 +113,8 @@ poetry run alembic upgrade head
 poetry run python3 web_main.py
 
 # Frontend (http://localhost:5173, proxy /api -> :8000)
-cd frontend && npm run dev
-npm run build      # tsc -b && vite build -> frontend/dist (servido por FastAPI)
+cd frontend_trade_manager && npm run dev
+npm run build      # tsc -b && vite build -> frontend_trade_manager/dist (servido por FastAPI)
 npm test           # vitest
 ```
 

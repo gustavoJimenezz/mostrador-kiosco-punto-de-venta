@@ -5,7 +5,7 @@ Crea y configura la aplicación FastAPI con:
 - SessionMiddleware para autenticación por cookie
 - CORS para desarrollo con Vite (:5173)
 - Todos los routers registrados bajo /api/
-- Archivos estáticos del bundle React (frontend/dist/)
+- Archivos estáticos del bundle React (frontend_trade_manager/dist/)
 """
 
 from __future__ import annotations
@@ -160,14 +160,14 @@ def create_app() -> FastAPI:
     # --- Static files (bundle React) ----------------------------------------
     # En desarrollo: Vite sirve el frontend en :5173 con proxy a /api → :8000
     # En producción: el bundle generado por `npm run build` se monta aquí
-    frontend_dist = Path(__file__).parent.parent.parent.parent / "frontend" / "dist"
+    frontend_dist = Path(__file__).parent.parent.parent.parent / "frontend_trade_manager" / "dist"
     if frontend_dist.exists():
         app.mount("/", StaticFiles(directory=str(frontend_dist), html=True), name="frontend")
         logger.info("Sirviendo frontend desde %s", frontend_dist)
     else:
         logger.warning(
-            "frontend/dist/ no encontrado. "
-            "Ejecutá `cd frontend && npm run build` para generar el bundle React."
+            "frontend_trade_manager/dist/ no encontrado. "
+            "Ejecutá `cd frontend_trade_manager && npm run build` para generar el bundle React."
         )
 
     return app
