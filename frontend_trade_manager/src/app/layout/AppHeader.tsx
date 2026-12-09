@@ -1,11 +1,12 @@
 /**
- * Header fijo: marca, estado de caja, cajero, hora y fecha locales, y menú de configuración.
+ * Header fijo: marca (nombre del comercio desde `VITE_COMPANY_NAME`), estado de caja, cajero, hora y fecha locales, y menú de configuración.
  * El estado de caja es un placeholder hasta integrar `GET /api/cash/state`.
  */
 
 import { useEffect, useRef, useState } from 'react'
 import type { SessionUser } from '../../features/auth'
 import { useClock } from '../../shared/hooks/useClock'
+import { appConfig } from '../config'
 
 interface AppHeaderProps {
   user: SessionUser
@@ -40,7 +41,7 @@ export function AppHeader({ user, onLogout }: AppHeaderProps) {
     <header className="app-header">
       <div className="app-header-left">
         <div className="app-brand">
-          <span className="app-brand-tag">[POS]</span>
+          <span className="app-brand-tag">{appConfig.companyName}</span>
           <span className="app-brand-title">SISTEMA DE VENTAS</span>
         </div>
         <span className="badge">Caja: —</span>

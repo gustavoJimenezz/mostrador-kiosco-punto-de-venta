@@ -45,7 +45,7 @@ Tomada de `frontend-backup/src/index.css`. Se define con variables CSS en `:root
   - Forma de píldora en los badges.
 - **Pantalla completa sin scroll global:** `100vh`. Cada panel tiene su propio scroll.
 - **Header fijo de 48 px, sin pestañas** (`src/app/layout/AppHeader.tsx`):
-  - A la izquierda, la marca `[POS] SISTEMA DE VENTAS` y el badge de estado de caja (`Caja: Abierta/Cerrada`).
+  - A la izquierda, la marca `[<comercio>] SISTEMA DE VENTAS` (nombre configurable con `VITE_COMPANY_NAME`, por defecto `POS`) y el badge de estado de caja (`Caja: Abierta/Cerrada`).
   - A la derecha, badges con el cajero, la hora y la fecha locales, y un botón engranaje que abre el menú (Caja, Administración, Salir).
 - **Pantalla de venta (panel principal tras el login) en dos columnas** (`src/features/sales/`):
   - Izquierda (~70%): buscador/lector con desplegable de resultados, tabla del carrito con controles de cantidad y el historial de compras del día con acceso a "Ver historial completo (F8)".
