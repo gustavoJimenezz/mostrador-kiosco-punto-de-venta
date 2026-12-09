@@ -1,0 +1,105 @@
+/* ===== Layout: dos columnas (~70 / 30), cada una con su propio scroll ===== */
+.sales-panel {
+  height: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(300px, 3fr);
+  gap: 20px;
+  padding: 20px;
+}
+
+.sales-main,
+.sales-side {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* ===== Tarjetas ===== */
+.sales-card { padding: 16px 18px; }
+.sales-card-title {
+  font-size: 13px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.2px;
+  color: var(--text-primary);
+  margin-bottom: 10px;
+}
+.sales-card-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.sales-card-footer { font-size: 12px; color: var(--text-secondary); margin-top: 8px; }
+
+.sales-table-scroll { min-height: 0; overflow-y: auto; }
+
+/* El carrito ocupa el espacio libre; el historial queda acotado. */
+.sales-search { flex-shrink: 0; }
+.sales-cart { flex: 1; min-height: 160px; display: flex; flex-direction: column; }
+.sales-cart .sales-table-scroll { flex: 1; }
+.sales-history { flex-shrink: 0; max-height: 32%; display: flex; flex-direction: column; }
+
+/* ===== Buscador ===== */
+.sales-search-field { position: relative; }
+.sales-search-icon {
+  position: absolute;
+  left: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+.sales-search-input { padding-left: 46px; }
+
+/* ===== Link de historial ===== */
+.sales-link {
+  background: none;
+  border: none;
+  font: inherit;
+  font-size: 12px;
+  color: var(--primary);
+  cursor: pointer;
+}
+.sales-link:disabled { color: var(--text-secondary); cursor: default; }
+
+/* ===== Resumen ===== */
+.sales-summary-title { font-size: 20px; font-weight: 800; text-transform: uppercase; }
+.sales-summary-items { font-size: 13px; color: var(--text-secondary); margin: 2px 0 16px; }
+.sales-summary-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 15px;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+.sales-summary-total {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 14px;
+  font-size: 16px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+.sales-summary-total-amount {
+  font-size: 40px;
+  font-weight: 800;
+  color: var(--success);
+  white-space: nowrap;
+}
+
+/* ===== Acciones ===== */
+.sales-actions { display: flex; flex-direction: column; gap: 12px; }
+.sales-action-btn { text-transform: uppercase; font-weight: 600; }
+.sales-checkout-btn {
+  padding: 16px 24px;
+  font-size: 22px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+.sales-actions-hint { font-size: 12px; color: var(--text-secondary); text-align: center; }

@@ -44,13 +44,12 @@ Tomada de `frontend-backup/src/index.css`. Se define con variables CSS en `:root
   - 12 px en modales.
   - Forma de píldora en los badges.
 - **Pantalla completa sin scroll global:** `100vh`. Cada panel tiene su propio scroll.
-- **Header fijo de 48 px:**
-  - A la izquierda, la marca en índigo.
-  - Al centro, las pestañas con subrayado de 3 px y su atajo (F1, F10…).
-  - A la derecha, el usuario, el botón de cierre de caja y el de salir.
-- **Pantalla de venta en dos columnas:**
-  - Izquierda (~70%): buscador con desplegable de resultados y tabla del carrito con controles de cantidad.
-  - Derecha (30%): bloque con el **TOTAL en verde a 40 px**, botones de cobro y atajos disponibles.
+- **Header fijo de 48 px, sin pestañas** (`src/app/layout/AppHeader.tsx`):
+  - A la izquierda, la marca `[POS] SISTEMA DE VENTAS` y el badge de estado de caja (`Caja: Abierta/Cerrada`).
+  - A la derecha, badges con el cajero, la hora y la fecha locales, y un botón engranaje que abre el menú (Caja, Administración, Salir).
+- **Pantalla de venta (panel principal tras el login) en dos columnas** (`src/features/sales/`):
+  - Izquierda (~70%): buscador/lector con desplegable de resultados, tabla del carrito con controles de cantidad y el historial de compras del día con acceso a "Ver historial completo (F8)".
+  - Derecha (30%): resumen de compra (ítems, subtotal y **TOTAL A PAGAR en verde a 40 px**) y acciones `[F6] Consultar precio` y `[F12] Cobrar`.
 - **Administración:**
   - Sidebar de 200 px. El ítem activo lleva fondo índigo claro y borde izquierdo índigo.
   - Área de contenido con título y acciones arriba.
@@ -68,7 +67,7 @@ Tomada de `frontend-backup/src/index.css`. Se define con variables CSS en `:root
 |---|---|---|---|---|
 | 1 | Login (usuario + PIN) | — | `pages/Login.tsx` | Igual |
 | 2 | Apertura de caja (modal) | — | `App.tsx` | Igual |
-| 3 | Venta / POS: búsqueda, carrito, ventas del día | F1 | `pages/POS.tsx` | Variantes, cantidad decimal para venta por peso y vista según `business_mode` |
+| 3 | Venta / POS: búsqueda, carrito, ventas del día, consultar precio (F6) | F1 | `pages/POS.tsx` | Variantes, cantidad decimal para venta por peso y vista según `business_mode` |
 | 4 | Cobro y vuelto (modal) | F4 / F12 | `components/ChangeDialog.tsx` | Medios de pago desde la API y pagos mixtos |
 | 5 | Movimientos de caja (ingresos y egresos) | F10 | `pages/CashView.tsx` | Igual |
 | 6 | Calendario de cajas (con notas) | — | `pages/CalendarView.tsx` | Totales por medio de pago |
@@ -76,8 +75,8 @@ Tomada de `frontend-backup/src/index.css`. Se define con variables CSS en `:root
 | 8 | PIN de admin para entrar al panel | — | `App.tsx` | Igual |
 | 9 | Admin › Inventario (productos y categorías) | F5 | `pages/admin/InventoryView.tsx` | Producto con variantes |
 | 10 | Admin › Historial de caja | — | `pages/admin/CashHistoryView.tsx` | Totales por medio de pago |
-| 11 | Admin › Historial de ventas (con anulación) | F2 | `pages/admin/SalesHistoryView.tsx` | Pagos mixtos |
-| 12 | Admin › Editar stock | F6 | `pages/admin/StockEditView.tsx` | Ajuste (`ADJUSTMENT`) indicando el stock final |
+| 11 | Admin › Historial de ventas (con anulación) | F8 | `pages/admin/SalesHistoryView.tsx` | Pagos mixtos |
+| 12 | Admin › Editar stock | — (F6 pasa a Consultar precio; atajo a definir) | `pages/admin/StockEditView.tsx` | Ajuste (`ADJUSTMENT`) indicando el stock final |
 | 13 | Admin › Inyectar stock | F7 | `pages/admin/StockInjectView.tsx` | Reposición (`RESTOCK`) |
 | 14 | Admin › Importar lista de precios | F9 | `pages/admin/ImportView.tsx` | Más campos de mapeo: `unit`, `label`, `stock`, `min_stock`, `margin_percent` |
 
@@ -93,7 +92,7 @@ Tomada de `frontend-backup/src/index.css`. Se define con variables CSS en `:root
 ## 5. Próximos pasos
 
 1. **Base:** crear el proyecto Vite, los estilos con esta paleta, el cliente de API y los tipos según el contrato.
-2. **Sesión y layout:** login, header con pestañas, apertura de caja y PIN de admin.
+2. **Sesión y layout:** login, header con menú engranaje, apertura de caja y PIN de admin.
 3. **Venta y cobro.**
 4. **Caja:** movimientos, cierre y calendario.
 5. **Administración:** una sección por vez.
