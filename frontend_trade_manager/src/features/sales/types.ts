@@ -22,3 +22,15 @@ export interface VariantResponse {
   category_id: number | null
   category_name: string | null
 }
+
+/** Línea del carrito (solo cliente). El precio lo fija el servidor al vender. */
+export interface CartItem {
+  variant_id: number
+  barcode: string | null
+  display_name: string
+  unit: string
+  /** Precio unitario mostrado (2 decimales), tomado de `current_price`. */
+  unit_price: string
+  /** Cantidad con 3 decimales, ej. `"1.000"` o `"0.350"`. */
+  quantity: string
+}

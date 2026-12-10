@@ -5,9 +5,11 @@
  * Teclado: ↑/↓ mueven el resaltado, Enter elige (o busca el código), Esc limpia.
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect } from 'react'
 import { formatMoney, formatQuantity } from '../../../shared/lib/format'
+import { useCartStore } from '../hooks/useCartStore'
 import { useProductSearch } from '../hooks/useProductSearch'
+import { SEARCH_INPUT_ID } from '../lib/searchFocus'
 import type { VariantResponse } from '../types'
 
 const LISTBOX_ID = 'product-search-results'
@@ -17,9 +19,8 @@ function optionId(variant: VariantResponse): string {
 }
 
 export function ProductSearch() {
-  // Hasta que exista el carrito, la selección solo se informa debajo del input.
-  const [selected, setSelected] = useState<VariantResponse | null>(null)
-  const search = useProductSearch({ onSelect: setSelected })
+  const addVariant = useCartStore((state) => state.addVariant)
+  const search = useProductSearch({ onSelect: addVariant })
   const { inputRef, query, results, highlighted, status, error, open } = search
 
   const activeVariant = open && highlighted >= 0 ? results[highlighted] : undefined
@@ -38,6 +39,7 @@ export function ProductSearch() {
       <div className="sales-search-field">
         <input
           ref={inputRef}
+          id={SEARCH_INPUT_ID}
           type="text"
           className="input input-lg sales-search-input"
           placeholder="Escanear código de barras o buscar por nombre o categoría…"
@@ -102,11 +104,6 @@ export function ProductSearch() {
           </div>
         )}
       </div>
-      {selected && (
-        <p className="sales-search-selected">
-          Seleccionado: <strong>{selected.display_name}</strong> — {formatMoney(selected.current_price)}
-        </p>
-      )}
     </section>
   )
 }

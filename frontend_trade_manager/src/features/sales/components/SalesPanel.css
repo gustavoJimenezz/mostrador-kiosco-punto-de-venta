@@ -96,7 +96,6 @@
 .sales-search-item-stock.is-low { color: var(--danger); font-weight: 600; }
 .sales-search-item-price { font-weight: 700; color: var(--primary); white-space: nowrap; }
 
-.sales-search-selected { margin-top: 8px; font-size: 12px; color: var(--text-secondary); }
 
 /* ===== Link de historial ===== */
 .sales-link {
@@ -148,3 +147,36 @@
   text-transform: uppercase;
 }
 .sales-actions-hint { font-size: 12px; color: var(--text-secondary); text-align: center; }
+
+/* ===== Carrito ===== */
+.sales-cart .table td { vertical-align: middle; }
+.sales-cart-barcode { font-family: monospace; font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
+.sales-cart-subtotal { font-weight: 700; color: var(--primary); white-space: nowrap; }
+
+.sales-cart-qty { display: flex; align-items: center; justify-content: center; gap: 4px; }
+.sales-cart-qty-btn {
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-card);
+  color: var(--text-primary);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.sales-cart-qty-btn:hover { background: var(--surface-hover); border-color: var(--primary); }
+.sales-cart-qty-input { width: 64px; padding: 3px 6px; text-align: center; }
+.sales-cart-qty-input.is-invalid { border-color: var(--danger); box-shadow: 0 0 0 3px var(--danger-light); }
+.sales-cart-unit { font-size: 11px; color: var(--text-hint); }
+
+.sales-cart-remove {
+  border: none;
+  background: transparent;
+  color: var(--danger);
+  font-size: 14px;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.sales-cart-remove:hover { background: var(--danger-light); }

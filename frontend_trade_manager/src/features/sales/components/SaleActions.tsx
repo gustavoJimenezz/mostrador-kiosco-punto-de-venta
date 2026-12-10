@@ -1,8 +1,13 @@
 /**
- * Acciones de la venta: consultar precio (F6) y cobrar (F12). Sin comportamiento todavía.
+ * Acciones de la venta: consultar precio (F6) y cobrar (F12). Sin comportamiento todavía;
+ * "Cobrar" se habilita solo cuando hay productos en el carrito.
  */
 
+import { useCartStore } from '../hooks/useCartStore'
+
 export function SaleActions() {
+  const hasItems = useCartStore((state) => state.items.length > 0)
+
   return (
     <section className="card sales-card sales-actions">
       <button type="button" className="btn btn-secondary btn-full btn-lg sales-action-btn" disabled>
@@ -12,7 +17,7 @@ export function SaleActions() {
         </svg>
         [F6] Consultar precio
       </button>
-      <button type="button" className="btn btn-success btn-full sales-checkout-btn" disabled>
+      <button type="button" className="btn btn-success btn-full sales-checkout-btn" disabled={!hasItems}>
         [F12] Cobrar
       </button>
       <p className="sales-actions-hint">(Abre el modal para finalizar o cancelar la compra)</p>
