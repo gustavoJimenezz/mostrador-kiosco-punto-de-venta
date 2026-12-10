@@ -1,32 +1,112 @@
 /**
- * Buscador / lector de código de barras. Mantiene el foco para no perder caracteres del escáner.
- * Estructura: la búsqueda y el desplegable de resultados se implementan en la siguiente etapa.
+ * Buscador / lector de código de barras del POS.
+ * Busca por código, nombre, presentación o categoría (tolerante a errores) y
+ * mantiene siempre el foco en el input para no perder caracteres del escáner.
+ * Teclado: ↑/↓ mueven el resaltado, Enter elige (o busca el código), Esc limpia.
  */
 
+import { useEffect, useState } from 'react'
+import { formatMoney, formatQuantity } from '../../../shared/lib/format'
+import { useProductSearch } from '../hooks/useProductSearch'
+import type { VariantResponse } from '../types'
+
+const LISTBOX_ID = 'product-search-results'
+
+function optionId(variant: VariantResponse): string {
+  return `${LISTBOX_ID}-${variant.variant_id}`
+}
+
 export function ProductSearch() {
+  // Hasta que exista el carrito, la selección solo se informa debajo del input.
+  const [selected, setSelected] = useState<VariantResponse | null>(null)
+  const search = useProductSearch({ onSelect: setSelected })
+  const { inputRef, query, results, highlighted, status, error, open } = search
+
+  const activeVariant = open && highlighted >= 0 ? results[highlighted] : undefined
+  const term = query.trim()
+
+  useEffect(() => {
+    if (!activeVariant) return
+    document.getElementById(optionId(activeVariant))?.scrollIntoView({ block: 'nearest' })
+  }, [activeVariant])
+
+  const showDropdown = open && term !== ''
+
   return (
     <section className="card sales-card sales-search">
       <h2 className="sales-card-title">Lector de código de barras / Buscador</h2>
       <div className="sales-search-field">
-        <svg className="sales-search-icon" width="22" height="18" viewBox="0 0 22 18" fill="currentColor" aria-hidden="true">
-          <rect x="0" y="0" width="2" height="18" />
-          <rect x="4" y="0" width="1" height="18" />
-          <rect x="7" y="0" width="2" height="18" />
-          <rect x="11" y="0" width="1" height="18" />
-          <rect x="14" y="0" width="3" height="18" />
-          <rect x="19" y="0" width="1" height="18" />
-          <rect x="21" y="0" width="1" height="18" />
-        </svg>
         <input
+          ref={inputRef}
           type="text"
           className="input input-lg sales-search-input"
-          placeholder="Escanear código de barras o buscar por nombre de producto…"
+          placeholder="Escanear código de barras o buscar por nombre o categoría…"
           aria-label="Buscar producto"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={showDropdown}
+          aria-controls={LISTBOX_ID}
+          aria-activedescendant={activeVariant ? optionId(activeVariant) : undefined}
           autoComplete="off"
+          spellCheck={false}
           autoFocus
+          value={query}
+          onChange={(e) => search.handleChange(e.target.value)}
+          onKeyDown={search.handleKeyDown}
+          onFocus={() => results.length > 0 && search.setOpen(true)}
+          onBlur={() => search.setOpen(false)}
         />
-        {/* Desplegable de resultados: `.sales-search-results` (siguiente etapa). */}
+        {status === 'loading' && <span className="sales-search-spinner">Buscando…</span>}
+
+        {showDropdown && (
+          <div className="sales-search-results">
+            {status === 'error' && <p className="sales-search-message is-error">{error}</p>}
+            {status === 'ready' && results.length === 0 && (
+              <p className="sales-search-message">Sin resultados para “{search.resultsQuery}”.</p>
+            )}
+            {results.length > 0 && (
+              <ul id={LISTBOX_ID} role="listbox" aria-label="Resultados de búsqueda">
+                {results.map((variant, index) => (
+                  <li
+                    key={variant.variant_id}
+                    id={optionId(variant)}
+                    role="option"
+                    aria-selected={index === highlighted}
+                    className={`sales-search-item${index === highlighted ? ' is-highlighted' : ''}`}
+                    // mousedown con preventDefault: el input no pierde el foco.
+                    onMouseDown={(e) => e.preventDefault()}
+                    onMouseEnter={() => search.setHighlighted(index)}
+                    onClick={() => search.select(variant)}
+                  >
+                    <span className="sales-search-item-main">
+                      <span className="sales-search-item-name">{variant.display_name}</span>
+                      {variant.category_name && (
+                        <span className="sales-search-item-category">{variant.category_name}</span>
+                      )}
+                    </span>
+                    {variant.barcode && (
+                      <span className="sales-search-item-barcode">{variant.barcode}</span>
+                    )}
+                    <span
+                      className={`sales-search-item-stock${variant.is_low_stock ? ' is-low' : ''}`}
+                    >
+                      Stock: {formatQuantity(variant.stock)} {variant.unit}
+                    </span>
+                    <span className="sales-search-item-price">
+                      {formatMoney(variant.current_price)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
       </div>
+      {selected && (
+        <p className="sales-search-selected">
+          Seleccionado: <strong>{selected.display_name}</strong> — {formatMoney(selected.current_price)}
+        </p>
+      )}
     </section>
   )
 }

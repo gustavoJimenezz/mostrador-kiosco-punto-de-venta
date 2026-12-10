@@ -42,16 +42,61 @@
 .sales-history { flex-shrink: 0; max-height: 32%; display: flex; flex-direction: column; }
 
 /* ===== Buscador ===== */
+/* El desplegable se superpone al carrito: la tarjeta queda por encima. */
+.sales-search { position: relative; z-index: 20; }
 .sales-search-field { position: relative; }
-.sales-search-icon {
+.sales-search-input { padding-right: 96px; }
+.sales-search-spinner {
   position: absolute;
-  left: 14px;
+  right: 14px;
   top: 50%;
   transform: translateY(-50%);
-  color: var(--text-secondary);
+  font-size: 12px;
+  color: var(--text-hint);
   pointer-events: none;
 }
-.sales-search-input { padding-left: 46px; }
+
+.sales-search-results {
+  position: absolute;
+  top: calc(100% + 2px);
+  left: 0;
+  right: 0;
+  background: var(--surface-card);
+  border: 1px solid var(--border);
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.1);
+  max-height: 320px;
+  overflow-y: auto;
+}
+.sales-search-results ul { list-style: none; margin: 0; padding: 0; }
+.sales-search-message { padding: 10px 12px; font-size: 13px; color: var(--text-secondary); }
+.sales-search-message.is-error { color: var(--danger); }
+
+.sales-search-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 12px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+}
+.sales-search-item:last-child { border-bottom: none; }
+.sales-search-item.is-highlighted { background: var(--surface-hover); }
+.sales-search-item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.sales-search-item-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sales-search-item-category { font-size: 11px; color: var(--text-hint); }
+.sales-search-item-barcode {
+  font-family: monospace;
+  font-size: 11px;
+  color: var(--text-hint);
+  white-space: nowrap;
+}
+.sales-search-item-stock { font-size: 11px; color: var(--text-hint); white-space: nowrap; }
+.sales-search-item-stock.is-low { color: var(--danger); font-weight: 600; }
+.sales-search-item-price { font-weight: 700; color: var(--primary); white-space: nowrap; }
+
+.sales-search-selected { margin-top: 8px; font-size: 12px; color: var(--text-secondary); }
 
 /* ===== Link de historial ===== */
 .sales-link {
