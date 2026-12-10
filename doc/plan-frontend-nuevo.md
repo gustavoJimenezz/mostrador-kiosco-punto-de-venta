@@ -49,7 +49,7 @@ Tomada de `frontend-backup/src/index.css`. Se define con variables CSS en `:root
   - A la derecha, badges con el cajero, la hora y la fecha locales, y un botón engranaje que abre el menú (Caja, Administración, Salir).
 - **Pantalla de venta (panel principal tras el login) en dos columnas** (`src/features/sales/`):
   - Izquierda (~70%): buscador/lector con desplegable de resultados, tabla del carrito con controles de cantidad y el historial de compras del día con acceso a "Ver historial completo (F8)".
-  - Derecha (30%): resumen de compra (ítems, subtotal y **TOTAL A PAGAR en verde a 40 px**) y acciones `[F6] Consultar precio` y `[F12] Cobrar`.
+  - Derecha (30%): resumen de compra (ítems, subtotal y **TOTAL A PAGAR en verde a 40 px**) y acciones `[F10] Consultar precio` (modal mediano con búsqueda en tiempo real y tabla de resultados; solo consulta) y `[F12] Cobrar`.
 - **Administración:**
   - Sidebar de 200 px. El ítem activo lleva fondo índigo claro y borde izquierdo índigo.
   - Área de contenido con título y acciones arriba.
@@ -67,16 +67,16 @@ Tomada de `frontend-backup/src/index.css`. Se define con variables CSS en `:root
 |---|---|---|---|---|
 | 1 | Login (usuario + PIN) | — | `pages/Login.tsx` | Igual |
 | 2 | Apertura de caja (modal) | — | `App.tsx` | Igual |
-| 3 | Venta / POS: búsqueda, carrito, ventas del día, consultar precio (F6) | F1 | `pages/POS.tsx` | Variantes, cantidad decimal para venta por peso y vista según `business_mode` |
+| 3 | Venta / POS: búsqueda, carrito, ventas del día, consultar precio (F10) | F1 | `pages/POS.tsx` | Variantes, cantidad decimal para venta por peso y vista según `business_mode` |
 | 4 | Cobro y vuelto (modal) | F4 / F12 | `components/ChangeDialog.tsx` | Medios de pago desde la API y pagos mixtos |
-| 5 | Movimientos de caja (ingresos y egresos) | F10 | `pages/CashView.tsx` | Igual |
+| 5 | Movimientos de caja (ingresos y egresos) | — (F10 pasa a Consultar precio; atajo a definir) | `pages/CashView.tsx` | Igual |
 | 6 | Calendario de cajas (con notas) | — | `pages/CalendarView.tsx` | Totales por medio de pago |
 | 7 | Cierre de caja / arqueo | botón | `pages/CashCloseView.tsx` | Usa `expected_cash` y `cash_difference` del servidor |
 | 8 | PIN de admin para entrar al panel | — | `App.tsx` | Igual |
 | 9 | Admin › Inventario (productos y categorías) | F5 | `pages/admin/InventoryView.tsx` | Producto con variantes |
 | 10 | Admin › Historial de caja | — | `pages/admin/CashHistoryView.tsx` | Totales por medio de pago |
 | 11 | Admin › Historial de ventas (con anulación) | F8 | `pages/admin/SalesHistoryView.tsx` | Pagos mixtos |
-| 12 | Admin › Editar stock | — (F6 pasa a Consultar precio; atajo a definir) | `pages/admin/StockEditView.tsx` | Ajuste (`ADJUSTMENT`) indicando el stock final |
+| 12 | Admin › Editar stock | — (atajo a definir) | `pages/admin/StockEditView.tsx` | Ajuste (`ADJUSTMENT`) indicando el stock final |
 | 13 | Admin › Inyectar stock | F7 | `pages/admin/StockInjectView.tsx` | Reposición (`RESTOCK`) |
 | 14 | Admin › Importar lista de precios | F9 | `pages/admin/ImportView.tsx` | Más campos de mapeo: `unit`, `label`, `stock`, `min_stock`, `margin_percent` |
 

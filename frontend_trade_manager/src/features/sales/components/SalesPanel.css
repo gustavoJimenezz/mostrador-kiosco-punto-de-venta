@@ -180,3 +180,20 @@
   cursor: pointer;
 }
 .sales-cart-remove:hover { background: var(--danger-light); }
+
+/* Modal "Consultar precio" (F10) */
+.price-check-results {
+  min-height: 240px;
+  max-height: 52vh;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.price-check-results .table th { border-top: none; }
+.price-check-row.is-highlighted { background: var(--surface-hover); }
+.price-check-category { display: block; }
+.price-check-barcode { font-family: ui-monospace, monospace; font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
+.price-check-stock { white-space: nowrap; color: var(--text-secondary); }
+.price-check-stock.is-low { color: var(--danger); font-weight: 600; }
+.price-check-price { font-size: 15px; font-weight: 700; color: var(--primary); white-space: nowrap; }
+.price-check-error { color: var(--danger); }
