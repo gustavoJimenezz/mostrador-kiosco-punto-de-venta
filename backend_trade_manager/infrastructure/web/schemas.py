@@ -60,6 +60,7 @@ class VariantResponse(BaseModel):
     stock: str
     is_low_stock: bool
     category_id: Optional[int]
+    category_name: Optional[str] = None
 
 
 class VariantAdminResponse(BaseModel):
@@ -101,6 +102,7 @@ def variant_view_to_response(view: VariantView) -> VariantResponse:
         stock=str(v.stock),
         is_low_stock=v.is_low_stock,
         category_id=view.category_id,
+        category_name=view.category_name,
     )
 
 

@@ -176,7 +176,7 @@ Sirve para autorizar una acción puntual (elevación) sin cambiar de usuario.
 | Método | Ruta | Auth | Descripción |
 |--------|------|------|-------------|
 | GET | `/api/products/barcode/{barcode}` | auth | Busca la variante activa con ese código exacto |
-| GET | `/api/products/search?q=` | auth | Busca variantes por nombre de producto o presentación |
+| GET | `/api/products/search?q=` | auth | Busca variantes por código, nombre, presentación o categoría (tolerante a errores) |
 | GET | `/api/products/search-barcode?q=` | auth | Busca variantes por código parcial |
 | GET | `/api/payment-methods?include_inactive=false` | auth | Lista los medios de pago |
 | POST | `/api/sales` | auth | Registra una venta |
@@ -188,9 +188,10 @@ Sirve para autorizar una acción puntual (elevación) sin cambiar de usuario.
 **400**: código vacío.
 
 ### GET `/api/products/search?q={texto}`
-- Con 3 o más caracteres, busca con FULLTEXT sobre el nombre del producto.
-- Si no hay resultados, o si el texto es más corto, busca con `LIKE` sobre el nombre y sobre el `label` de la variante.
-- Devuelve como máximo 50 resultados, ordenados por nombre y luego por presentación.
+Buscador único del POS: coincide por código de barras, nombre del producto, presentación (`label`) o nombre de la categoría. Ignora mayúsculas y acentos, y acepta palabras en cualquier orden.
+- **Paso exacto:** cada palabra del texto debe estar contenida en alguno de esos campos (`"cola coca"` → Coca Cola, `"golosina"` → productos de la categoría Golosinas, `"7790"` → códigos que contienen esos dígitos).
+- **Paso aproximado:** si el paso exacto no devuelve nada y el texto tiene 3 o más caracteres, compara por similitud de trigramas para tolerar errores de tipeo (`"alfajr"` → Alfajor).
+- Ordena por relevancia (código exacto, luego código por prefijo, luego nombre que empieza con el texto) y devuelve como máximo 50 resultados.
 
 **200**: `VariantResponse[]`
 
@@ -774,6 +775,7 @@ Es la variante tal como la usa el POS.
 | `stock` | string | 3 decimales |
 | `is_low_stock` | bool | `stock <= min_stock` |
 | `category_id` | int \| null | |
+| `category_name` | string \| null | Nombre de la categoría |
 
 ### VariantAdminResponse
 | Campo | Tipo |
@@ -822,7 +824,7 @@ GET  /api/payment-methods                  → botones de cobro
 
 loop por cada venta:
   GET  /api/products/barcode/{code}        → lector de barras
-  GET  /api/products/search?q=             → búsqueda manual
+  GET  /api/products/search?q=             → búsqueda manual (código, nombre o categoría)
   (el frontend arma el carrito y calcula el total y el vuelto)
   POST /api/sales {items, payments}        → 201 / 409 / 422
 

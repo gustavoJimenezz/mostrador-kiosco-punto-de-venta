@@ -2,7 +2,7 @@
 
 Endpoints:
     GET  /api/products/barcode/{barcode} — variante por código de barras
-    GET  /api/products/search            — variantes por nombre (FULLTEXT)
+    GET  /api/products/search            — variantes por código, nombre o categoría (aproximada)
     GET  /api/products/search-barcode    — variantes por código parcial
     GET  /api/payment-methods            — medios de pago activos
     POST /api/sales                      — procesa una venta (pagos mixtos)
@@ -118,11 +118,17 @@ def get_by_barcode(
 
 @router.get("/products/search", response_model=list[VariantResponse])
 def search_products(
-    q: str = Query(..., min_length=1, description="Texto a buscar en el nombre"),
+    q: str = Query(
+        ..., min_length=1, description="Código, nombre, presentación o categoría"
+    ),
     variant_repo: VariantRepository = Depends(get_variant_repo),
     _auth: dict = Depends(require_auth),
 ):
-    """Busca variantes por nombre de producto o presentación (hasta 50)."""
+    """Busca variantes por código, nombre, presentación o categoría (hasta 50).
+
+    Tolera mayúsculas, acentos, palabras en cualquier orden, prefijos y
+    errores de tipeo; ordena por relevancia.
+    """
     return [variant_view_to_response(v) for v in variant_repo.search_by_name(q)]
 
 

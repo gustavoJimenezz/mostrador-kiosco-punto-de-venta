@@ -16,7 +16,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import inspect, or_, select, text
+from sqlalchemy import and_, inspect, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -26,9 +26,21 @@ from backend_trade_manager.domain.ports.product_repository import (
     VariantRepository,
     VariantView,
 )
-from backend_trade_manager.infrastructure.persistence.tables import price_history_table
+from backend_trade_manager.infrastructure.persistence.search.text_matching import (
+    SearchFields,
+    rank_candidates,
+    tokenize,
+)
+from backend_trade_manager.infrastructure.persistence.tables import (
+    categories_table,
+    price_history_table,
+)
 
 _SEARCH_LIMIT = 50
+# Filas que trae el paso exacto antes de rankear en Python.
+_SEARCH_PREFETCH = 200
+# Largo mínimo de la consulta para el paso aproximado (tolerante a tipeo).
+_FUZZY_MIN_QUERY = 3
 
 
 class MariadbProductRepository:
@@ -186,7 +198,7 @@ class MariadbVariantRepository:
         self._session = session
 
     def _base_query(self, only_active: bool = True):
-        """SELECT de variante + datos del producto padre.
+        """SELECT de variante + datos del producto padre y su categoría.
 
         Args:
             only_active: Si True, filtra variante y producto activos.
@@ -194,8 +206,15 @@ class MariadbVariantRepository:
         Returns:
             Statement SQLAlchemy.
         """
-        stmt = select(ProductVariant, Product.name, Product.category_id).join(
-            Product, ProductVariant.product_id == Product.id
+        stmt = (
+            select(
+                ProductVariant,
+                Product.name,
+                Product.category_id,
+                categories_table.c.name,
+            )
+            .join(Product, ProductVariant.product_id == Product.id)
+            .outerjoin(categories_table, Product.category_id == categories_table.c.id)
         )
         if only_active:
             stmt = stmt.where(
@@ -213,7 +232,12 @@ class MariadbVariantRepository:
             Lista de VariantView.
         """
         return [
-            VariantView(variant=row[0], product_name=row[1], category_id=row[2])
+            VariantView(
+                variant=row[0],
+                product_name=row[1],
+                category_id=row[2],
+                category_name=row[3],
+            )
             for row in self._session.execute(stmt).all()
         ]
 
@@ -246,49 +270,117 @@ class MariadbVariantRepository:
         return rows[0] if rows else None
 
     @staticmethod
-    def _build_fulltext_query(query: str) -> str:
-        """Convierte el texto en expresión BOOLEAN MODE (``+tok*``).
+    def _fields_of(view: VariantView) -> SearchFields:
+        """Textos buscables de una variante.
 
         Args:
-            query: Texto ingresado.
+            view: Variante con datos del producto.
 
         Returns:
-            Expresión. Ej: "coca cola" → "+coca* +cola*".
+            SearchFields para el ranking.
         """
-        return " ".join(f"+{tok}*" for tok in query.strip().split() if tok)
+        return SearchFields(
+            name=view.product_name,
+            label=view.variant.label,
+            category=view.category_name,
+            barcode=view.variant.barcode,
+        )
+
+    def _search_exact(self, query: str, tokens: list[str]) -> list[VariantView]:
+        """Paso exacto: cada palabra debe aparecer en nombre, presentación,
+        categoría o código (``LIKE %palabra%``); el resultado se rankea.
+
+        Args:
+            query: Texto original (para el ranking).
+            tokens: Palabras normalizadas de la consulta.
+
+        Returns:
+            Hasta 50 variantes ordenadas por relevancia.
+        """
+        conditions = [
+            or_(
+                Product.name.icontains(tok, autoescape=True),
+                ProductVariant.label.icontains(tok, autoescape=True),
+                categories_table.c.name.icontains(tok, autoescape=True),
+                ProductVariant.barcode.contains(tok, autoescape=True),
+            )
+            for tok in tokens
+        ]
+        views = self._fetch(
+            self._base_query()
+            .where(and_(*conditions))
+            .order_by(Product.name, ProductVariant.label)
+            .limit(_SEARCH_PREFETCH)
+        )
+        by_id = {view.variant.id: view for view in views}
+        ranked = rank_candidates(
+            query,
+            ((vid, self._fields_of(view)) for vid, view in by_id.items()),
+            _SEARCH_LIMIT,
+        )
+        # Si el ranking descarta todo (p. ej. coincidencia a mitad de palabra
+        # con menos de 3 letras), se respeta el orden alfabético del SQL.
+        if not ranked:
+            return views[:_SEARCH_LIMIT]
+        return [by_id[vid] for vid in ranked]
+
+    def _search_fuzzy(self, query: str) -> list[VariantView]:
+        """Paso aproximado: puntúa todas las variantes activas por similitud
+        de trigramas (tolera errores de tipeo) y trae las mejores.
+
+        Args:
+            query: Texto original.
+
+        Returns:
+            Hasta 50 variantes ordenadas por relevancia.
+        """
+        light = (
+            select(
+                ProductVariant.id,
+                Product.name,
+                ProductVariant.label,
+                categories_table.c.name,
+                ProductVariant.barcode,
+            )
+            .join(Product, ProductVariant.product_id == Product.id)
+            .outerjoin(categories_table, Product.category_id == categories_table.c.id)
+            .where(ProductVariant.is_active.is_(True), Product.is_active.is_(True))
+        )
+        candidates = (
+            (row[0], SearchFields(name=row[1], label=row[2], category=row[3], barcode=row[4]))
+            for row in self._session.execute(light).all()
+        )
+        ranked = rank_candidates(query, candidates, _SEARCH_LIMIT)
+        if not ranked:
+            return []
+        by_id = {
+            view.variant.id: view
+            for view in self._fetch(self._base_query().where(ProductVariant.id.in_(ranked)))
+        }
+        return [by_id[vid] for vid in ranked if vid in by_id]
 
     def search_by_name(self, query: str) -> list[VariantView]:
-        """Busca por nombre de producto (FULLTEXT) o presentación (LIKE).
+        """Busca por código, nombre, presentación o categoría, tolerando errores.
 
-        Estrategia: query >= 3 caracteres usa ``MATCH(products.name)``; si no
-        hay resultados o el query es corto, cae a LIKE sobre nombre y label.
+        Estrategia: primero un paso exacto (cada palabra contenida en algún
+        campo, ignorando mayúsculas y acentos por la collation); si no hay
+        resultados y la consulta tiene 3 o más caracteres, un paso aproximado
+        por similitud de trigramas. Ambos ordenan por relevancia.
 
         Args:
             query: Texto parcial.
 
         Returns:
-            Hasta 50 variantes ordenadas por nombre.
+            Hasta 50 variantes ordenadas por relevancia.
         """
         query = query.strip()
-        if not query:
+        tokens = tokenize(query)
+        if not tokens:
             return []
-        order = (Product.name, ProductVariant.label)
-        if len(query) >= 3:
-            fulltext = text(
-                "MATCH(products.name) AGAINST(:ft_query IN BOOLEAN MODE)"
-            ).bindparams(ft_query=self._build_fulltext_query(query))
-            results = self._fetch(
-                self._base_query().where(fulltext).order_by(*order).limit(_SEARCH_LIMIT)
-            )
-            if results:
-                return results
-        pattern = f"%{query}%"
-        return self._fetch(
-            self._base_query()
-            .where(or_(Product.name.ilike(pattern), ProductVariant.label.ilike(pattern)))
-            .order_by(*order)
-            .limit(_SEARCH_LIMIT)
-        )
+        results = self._search_exact(query, tokens)
+        if results or len(query) < _FUZZY_MIN_QUERY:
+            return results
+        return self._search_fuzzy(query)
 
     def search_by_barcode(self, query: str) -> list[VariantView]:
         """Busca por coincidencia parcial de código de barras.

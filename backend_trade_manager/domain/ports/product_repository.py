@@ -23,11 +23,13 @@ class VariantView:
         variant: Variante vendible.
         product_name: Nombre del producto padre.
         category_id: Categoría del producto padre.
+        category_name: Nombre de esa categoría (None si no tiene).
     """
 
     variant: ProductVariant
     product_name: str
     category_id: Optional[int] = None
+    category_name: Optional[str] = None
 
     @property
     def display_name(self) -> str:
@@ -140,15 +142,16 @@ class VariantRepository(Protocol):
         ...
 
     def search_by_name(self, query: str) -> list[VariantView]:
-        """Busca variantes activas por nombre de producto o presentación.
+        """Busca variantes activas por código, nombre, presentación o categoría.
 
-        Meta de performance: < 50 ms con 5.000 registros.
+        Tolera mayúsculas, acentos, palabras en cualquier orden, prefijos y
+        errores de tipeo. Meta de performance: < 50 ms con 5.000 registros.
 
         Args:
             query: Texto parcial.
 
         Returns:
-            Hasta 50 variantes.
+            Hasta 50 variantes ordenadas por relevancia.
         """
         ...
 
