@@ -2,7 +2,8 @@
  * Panel principal de venta (F1).
  * Columna izquierda: buscador, carrito e historial del día. Columna derecha: resumen y acciones.
  * F10 abre "Consultar precio"; F12 / F4 abren el cobro si hay productos en el carrito.
- * Los atajos se ignoran mientras haya un modal abierto o la caja esté cerrada.
+ * Los atajos se ignoran mientras haya un modal abierto (propio o externo, vía `shortcutsEnabled`)
+ * o la caja esté cerrada.
  */
 
 import { useCallback, useEffect, useState } from 'react'
@@ -24,7 +25,12 @@ type PanelModal = 'none' | 'priceCheck' | 'checkout'
 
 const TOAST_MS = 5000
 
-export function SalesPanel() {
+interface SalesPanelProps {
+  /** `false` mientras otro modal de la app (ej. acceso de administrador) está abierto. Por defecto `true`. */
+  shortcutsEnabled?: boolean
+}
+
+export function SalesPanel({ shortcutsEnabled = true }: SalesPanelProps) {
   const [modal, setModal] = useState<PanelModal>('none')
   const [toast, setToast] = useState('')
   const hasItems = useCartStore((s) => s.items.length > 0)
@@ -49,7 +55,7 @@ export function SalesPanel() {
   }, [toast])
 
   useEffect(() => {
-    if (modal !== 'none' || !cashOpen) return
+    if (!shortcutsEnabled || modal !== 'none' || !cashOpen) return
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'F10') {
         // Evita que el navegador active su barra de menú.
@@ -63,7 +69,7 @@ export function SalesPanel() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [modal, cashOpen, hasItems])
+  }, [shortcutsEnabled, modal, cashOpen, hasItems])
 
   return (
     <div className="sales-panel">

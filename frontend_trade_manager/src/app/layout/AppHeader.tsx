@@ -1,5 +1,6 @@
 /**
- * Header fijo: marca (nombre del comercio desde `VITE_COMPANY_NAME`), estado de caja, cajero, hora y fecha locales, y menú de configuración.
+ * Header fijo: marca (nombre del comercio desde `VITE_COMPANY_NAME`), estado de caja, cajero, hora y fecha locales, y menú de configuración
+ * (Administración / Volver a ventas según la vista activa, y Salir).
  * El estado de caja se lee del store del feature `cash`.
  */
 
@@ -8,9 +9,15 @@ import type { SessionUser } from '../../features/auth'
 import { useCashStore, type CashStateResponse } from '../../features/cash'
 import { useClock } from '../../shared/hooks/useClock'
 import { appConfig } from '../config'
+import type { AppView } from './AppLayout'
 
 interface AppHeaderProps {
   user: SessionUser
+  view: AppView
+  /** Pide el acceso al panel de administrador (abre la validación de usuario admin). */
+  onOpenAdmin: () => void
+  /** Vuelve al panel de venta. */
+  onOpenSales: () => void
   onLogout: () => void
 }
 
@@ -26,7 +33,7 @@ function cashLabel(cash: CashStateResponse | null): string {
   return time ? `Caja abierta · desde ${time}` : 'Caja abierta'
 }
 
-export function AppHeader({ user, onLogout }: AppHeaderProps) {
+export function AppHeader({ user, view, onOpenAdmin, onOpenSales, onLogout }: AppHeaderProps) {
   const now = useClock()
   const cash = useCashStore((s) => s.state)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -47,6 +54,12 @@ export function AppHeader({ user, onLogout }: AppHeaderProps) {
       document.removeEventListener('keydown', onKeyDown)
     }
   }, [menuOpen])
+
+  /** Cierra el menú antes de ejecutar la acción elegida. */
+  const select = (action: () => void) => () => {
+    setMenuOpen(false)
+    action()
+  }
 
   return (
     <header className="app-header">
@@ -81,7 +94,16 @@ export function AppHeader({ user, onLogout }: AppHeaderProps) {
           </button>
           {menuOpen && (
             <div className="app-menu-list" role="menu">
-              <button type="button" role="menuitem" className="app-menu-item app-menu-item-danger" onClick={onLogout}>
+              {view === 'admin' ? (
+                <button type="button" role="menuitem" className="app-menu-item" onClick={select(onOpenSales)}>
+                  Volver a ventas
+                </button>
+              ) : (
+                <button type="button" role="menuitem" className="app-menu-item" onClick={select(onOpenAdmin)}>
+                  Administración
+                </button>
+              )}
+              <button type="button" role="menuitem" className="app-menu-item app-menu-item-danger" onClick={select(onLogout)}>
                 Salir
               </button>
             </div>

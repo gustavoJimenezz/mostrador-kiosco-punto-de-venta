@@ -7,16 +7,22 @@ import type { SessionUser } from '../../features/auth'
 import { AppHeader } from './AppHeader'
 import './AppLayout.css'
 
+/** Vista principal activa: panel de venta o panel de administrador. */
+export type AppView = 'sales' | 'admin'
+
 interface AppLayoutProps {
   user: SessionUser
+  view: AppView
+  onOpenAdmin: () => void
+  onOpenSales: () => void
   onLogout: () => void
   children: ReactNode
 }
 
-export function AppLayout({ user, onLogout, children }: AppLayoutProps) {
+export function AppLayout({ children, ...headerProps }: AppLayoutProps) {
   return (
     <>
-      <AppHeader user={user} onLogout={onLogout} />
+      <AppHeader {...headerProps} />
       <main className="app-content">{children}</main>
     </>
   )
