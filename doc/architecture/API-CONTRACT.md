@@ -271,6 +271,7 @@ Devuelve las ventas del día, de la más reciente a la más antigua, incluidas l
 [
   {
     "id": "6b3f266c-fe3e-4510-81ce-15632a039ca4",
+    "cash_close_id": 12,
     "timestamp": "2026-12-03T22:13:37.512345",
     "total_amount": "17800.00",
     "is_cancelled": false,
@@ -292,6 +293,8 @@ Devuelve las ventas del día, de la más reciente a la más antigua, incluidas l
   }
 ]
 ```
+- `cash_close_id` es la caja en la que se registró la venta. Solo se pueden anular las ventas de la caja abierta (ver `DELETE /api/sales/{sale_id}`).
+
 **400**: formato de fecha inválido.
 
 ---
@@ -694,15 +697,15 @@ Un medio deshabilitado no se puede usar en ventas nuevas (422), pero sigue apare
 ### DELETE `/api/sales/{sale_id}`
 - Marca la venta como anulada (`is_cancelled = true`, `cancelled_at = ahora`).
 - Repone el stock con movimientos `SALE_CANCEL`.
-- La venta deja de contar en los totales por medio de pago de su caja y en `/api/cash/profit`.
-- Si la caja ya estaba cerrada, `gross_profit` y `total_cost_estimate` del historial **no** se recalculan: son los valores guardados al cerrar.
+- Solo se pueden anular ventas de la **caja abierta**. Así la venta deja de contar en los totales por medio de pago, el efectivo esperado y `/api/cash/profit`, y el cierre de esa caja ya no la incluye. Las cajas cerradas no cambian.
+- Bloquea la caja abierta hasta terminar la anulación, para que no se cierre en medio.
 
 | Código | Cuándo |
 |--------|--------|
 | 204 | Venta anulada |
 | 400 | UUID inválido |
 | 404 | La venta no existe |
-| 409 | La venta ya estaba anulada |
+| 409 | La venta ya estaba anulada, o pertenece a una caja cerrada (o no hay caja abierta) |
 
 ### GET `/api/users`
 **200**

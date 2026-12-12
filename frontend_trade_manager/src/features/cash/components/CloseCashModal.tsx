@@ -1,13 +1,14 @@
 /**
  * Cierre de caja con confirmación (`POST /api/cash/close`).
  *
+ * Al abrir se resincroniza el estado de caja (ej. ventas anuladas desde el historial u otra terminal).
  * Paso 1: muestra el efectivo esperado, pide el efectivo contado y previsualiza la diferencia.
  * Paso 2: muestra el arqueo y la rentabilidad calculados por el servidor; "Aceptar" resincroniza
  * el estado de caja, con lo que `CashGate` vuelve a exigir la apertura.
  * Enter confirma, Esc cancela (solo en el paso 1).
  */
 
-import { Fragment, useState, type FormEvent } from 'react'
+import { Fragment, useEffect, useState, type FormEvent } from 'react'
 import { Modal } from '../../../shared/components/Modal'
 import { parseScaled, toDecimalString } from '../../../shared/lib/decimal'
 import { formatMoney } from '../../../shared/lib/format'
@@ -46,9 +47,18 @@ export function CloseCashModal({ onClose, hasPendingItems = false }: CloseCashMo
 
   const expectedCash = state?.expected_cash ?? '0.00'
   const [amount, setAmount] = useState(expectedCash)
+  const [amountEdited, setAmountEdited] = useState(false)
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [result, setResult] = useState<CashCloseResponse | null>(null)
+
+  // Trae el efectivo esperado al día; el monto contado lo sigue mientras el usuario no lo edite.
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
+  useEffect(() => {
+    if (!amountEdited) setAmount(expectedCash)
+  }, [expectedCash, amountEdited])
 
   const cents = parseScaled(amount, MONEY_SCALE)
   const expectedCents = toSignedCents(expectedCash)
@@ -129,7 +139,10 @@ export function CloseCashModal({ onClose, hasPendingItems = false }: CloseCashMo
             autoFocus
             onFocus={(e) => e.target.select()}
             value={amount}
-            onChange={(e) => setAmount(e.target.value)}
+            onChange={(e) => {
+              setAmountEdited(true)
+              setAmount(e.target.value)
+            }}
           />
         </div>
         {cents === null && <div className="msg msg-error">Monto inválido (hasta 2 decimales).</div>}

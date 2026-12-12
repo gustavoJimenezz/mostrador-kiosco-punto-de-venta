@@ -58,3 +58,36 @@ export interface SaleCreatedResponse {
   items: { variant_id: number; quantity: string; price_at_sale: string; subtotal: string }[]
   payments: { payment_method_id: number; amount: string }[]
 }
+
+/** Pago de una venta del historial (`GET /api/sales`). */
+export interface SaleHistoryPayment {
+  payment_method_id: number
+  /** `null` si el medio ya no existe. */
+  payment_method_name: string | null
+  amount: string
+}
+
+/** Producto vendido, con el precio fijado al vender. */
+export interface SaleHistoryLine {
+  variant_id: number
+  product_name: string
+  label: string
+  unit: string
+  /** Cantidad con 3 decimales. */
+  quantity: string
+  price_at_sale: string
+  subtotal: string
+}
+
+/** Venta del historial del día, incluidas las anuladas (`GET /api/sales?date=`). */
+export interface SaleHistoryItem {
+  id: string
+  /** Caja en la que se registró: solo se anulan las de la caja abierta. */
+  cash_close_id: number
+  timestamp: string
+  total_amount: string
+  is_cancelled: boolean
+  cancelled_at: string | null
+  payments: SaleHistoryPayment[]
+  items: SaleHistoryLine[]
+}

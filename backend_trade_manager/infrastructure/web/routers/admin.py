@@ -45,9 +45,11 @@ from backend_trade_manager.domain.ports.category_repository import CategoryRepos
 from backend_trade_manager.domain.ports.payment_method_repository import PaymentMethodRepository
 from backend_trade_manager.domain.ports.product_repository import ProductRepository, VariantRepository
 from backend_trade_manager.domain.ports.stock_movement_repository import StockMovementRepository
+from backend_trade_manager.infrastructure.persistence.mariadb_cash_repository import MariadbCashRepository
 from backend_trade_manager.infrastructure.persistence.mariadb_sale_repository import MariadbSaleRepository
 from backend_trade_manager.infrastructure.persistence.mariadb_user_repository import MariadbUserRepository
 from backend_trade_manager.infrastructure.web.dependencies import (
+    get_cash_repo,
     get_category_repo,
     get_payment_method_repo,
     get_product_repo,
@@ -614,21 +616,22 @@ def update_payment_method(
 def cancel_sale(
     sale_id: str,
     sale_repo: MariadbSaleRepository = Depends(get_sale_repo),
+    cash_repo: MariadbCashRepository = Depends(get_cash_repo),
     _auth: dict = Depends(require_admin),
 ):
-    """Anula una venta y repone el stock (movimientos SALE_CANCEL).
+    """Anula una venta de la caja abierta y repone el stock (movimientos SALE_CANCEL).
 
     Raises:
         HTTPException 400: UUID inválido.
         HTTPException 404: La venta no existe.
-        HTTPException 409: La venta ya estaba anulada.
+        HTTPException 409: La venta ya estaba anulada o pertenece a una caja cerrada.
     """
     try:
         uuid = UUID(sale_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Identificador de venta inválido.") from exc
     try:
-        CancelSale(sale_repo).execute(uuid)
+        CancelSale(sale_repo, cash_repo).execute(uuid)
     except NotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ConflictError as exc:

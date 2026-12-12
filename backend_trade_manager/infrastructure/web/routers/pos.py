@@ -249,6 +249,7 @@ def list_sales(
         result.append(
             {
                 "id": str(sale.id),
+                "cash_close_id": sale.cash_close_id,
                 "timestamp": sale.timestamp.isoformat(),
                 "total_amount": str(sale.total_amount.amount),
                 "is_cancelled": sale.is_cancelled,

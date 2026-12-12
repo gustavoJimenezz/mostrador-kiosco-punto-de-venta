@@ -7,7 +7,8 @@
 import { useEffect, type ReactNode } from 'react'
 import { formatMoney } from '../../../shared/lib/format'
 import { useCashMovements } from '../hooks/useCashHistory'
-import { formatDate, formatDateTime, formatTime, isNegative, signClass } from '../lib/format'
+import { formatDate, formatDateTime, formatTime } from '../../../shared/lib/dates'
+import { isNegative, signClass } from '../lib/format'
 import type { CashHistoryItem, CashMovementType } from '../types'
 import './CashCloseDetail.css'
 
