@@ -7,10 +7,11 @@ import { useState } from 'react'
 import { CashHistoryView } from '../../cash'
 import { InventoryView } from '../../catalog'
 import { SalesHistoryView } from '../../sales'
+import { RestockView } from '../../stock'
 import './AdminPanel.css'
 
 /** Secciones disponibles del panel de administrador. */
-type AdminSection = 'inventory' | 'cash_history' | 'sales_history'
+type AdminSection = 'inventory' | 'restock' | 'cash_history' | 'sales_history'
 
 interface NavItem {
   key: AdminSection
@@ -19,6 +20,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { key: 'inventory', label: 'Inventario' },
+  { key: 'restock', label: 'Reponer stock' },
   { key: 'cash_history', label: 'Historial de caja' },
   { key: 'sales_history', label: 'Historial de ventas' },
 ]
@@ -44,6 +46,7 @@ export function AdminPanel() {
 
       <section className="admin-content">
         {section === 'inventory' && <InventoryView />}
+        {section === 'restock' && <RestockView />}
         {section === 'cash_history' && <CashHistoryView />}
         {section === 'sales_history' && <SalesHistoryView />}
       </section>
