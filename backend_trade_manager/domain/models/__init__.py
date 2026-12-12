@@ -7,7 +7,8 @@ from .payment_method import CASH_CODE, PaymentMethod
 from .sale import Sale, SaleItem, SalePayment
 from .stock_movement import MovementType, StockMovement
 from .cash_close import CashClose, CashCloseSummary
-from .cash_movement import CashMovement
+from .cash_movement import CashMovement, CashMovementType
+from .profit import DailyProfit, ProfitSummary
 from .store_settings import BusinessMode, StoreSettings
 from .user import User, UserRole
 
@@ -32,6 +33,9 @@ __all__ = [
     "CashClose",
     "CashCloseSummary",
     "CashMovement",
+    "CashMovementType",
+    "DailyProfit",
+    "ProfitSummary",
     "BusinessMode",
     "StoreSettings",
     "User",

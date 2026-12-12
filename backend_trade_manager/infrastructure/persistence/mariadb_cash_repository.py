@@ -1,12 +1,13 @@
 """Adaptador de infraestructura: sesiones de caja en MariaDB.
 
-Implementa ``CashCloseRepository``, ``CashMovementRepository`` y
-``CashReportRepository``.
+Implementa ``CashCloseRepository``, ``CashMovementRepository``,
+``CashReportRepository`` y ``ProfitReportRepository``.
 
 - ``CashClose`` se gestiona vía ORM (mapeo imperativo).
 - ``CashMovement`` y los reportes usan Core SQL.
 - Los totales por medio de pago se calculan desde ``sale_payments``
   (ventas no anuladas); la rentabilidad usa ``cost_at_sale``.
+- Los gastos son los movimientos ``EXPENSE`` y se informan en valor absoluto.
 """
 
 from __future__ import annotations
@@ -20,7 +21,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from backend_trade_manager.domain.models.cash_close import CashClose, CashCloseSummary
-from backend_trade_manager.domain.models.cash_movement import CashMovement
+from backend_trade_manager.domain.models.cash_movement import CashMovement, CashMovementType
+from backend_trade_manager.domain.models.profit import DailyProfit, ProfitSummary
 from backend_trade_manager.infrastructure.persistence.tables import (
     cash_movements_table,
     payment_methods_table,
@@ -30,6 +32,32 @@ from backend_trade_manager.infrastructure.persistence.tables import (
 )
 
 _CENTS = Decimal("0.01")
+_ZERO = Decimal("0.00")
+
+
+def _money(value) -> Decimal:
+    """Convierte un resultado SQL a Decimal redondeado a centavos.
+
+    Args:
+        value: Valor devuelto por la DB (Decimal, int o None).
+
+    Returns:
+        Decimal a centavos (``0.00`` si es None).
+    """
+    return Decimal(str(value or 0)).quantize(_CENTS, rounding=ROUND_HALF_UP)
+
+
+def _day_range(start: date, end: date) -> tuple[datetime, datetime]:
+    """Convierte un rango de fechas en el rango de datetimes que lo cubre.
+
+    Args:
+        start: Fecha inicial (inclusiva).
+        end: Fecha final (inclusiva).
+
+    Returns:
+        ``(start 00:00:00, end 23:59:59.999999)``.
+    """
+    return datetime.combine(start, datetime.min.time()), datetime.combine(end, datetime.max.time())
 
 
 class MariadbCashRepository:
@@ -114,6 +142,7 @@ class MariadbCashRepository:
         result = self._session.execute(
             cash_movements_table.insert().values(
                 cash_close_id=movement.cash_close_id,
+                movement_type=movement.movement_type,
                 amount=movement.amount,
                 description=movement.description,
                 created_at=movement.created_at,
@@ -141,6 +170,7 @@ class MariadbCashRepository:
             CashMovement(
                 id=r.id,
                 cash_close_id=r.cash_close_id,
+                movement_type=r.movement_type,
                 amount=r.amount,
                 description=r.description,
                 created_at=r.created_at,
@@ -205,6 +235,28 @@ class MariadbCashRepository:
         ).fetchall()
         return {r.cash_close_id: Decimal(str(r.total)) for r in rows}
 
+    def _expenses_totals(self, close_ids: list[int]) -> dict[int, Decimal]:
+        """Gastos (``EXPENSE``) por sesión, en valor absoluto (una query).
+
+        Args:
+            close_ids: PKs de sesiones.
+
+        Returns:
+            ``{cash_close_id: gastos}``.
+        """
+        if not close_ids:
+            return {}
+        rows = self._session.execute(
+            select(
+                cash_movements_table.c.cash_close_id,
+                func.sum(-cash_movements_table.c.amount).label("total"),
+            )
+            .where(cash_movements_table.c.cash_close_id.in_(close_ids))
+            .where(cash_movements_table.c.movement_type == CashMovementType.EXPENSE)
+            .group_by(cash_movements_table.c.cash_close_id)
+        ).fetchall()
+        return {r.cash_close_id: _money(r.total) for r in rows}
+
     def get_summary(self, cash_close: CashClose) -> CashCloseSummary:
         """Resumen de una sesión: totales por medio y movimientos.
 
@@ -218,7 +270,8 @@ class MariadbCashRepository:
         return CashCloseSummary(
             cash_close=cash_close,
             totals_by_method=self._totals_by_method(ids).get(cash_close.id, {}),
-            movements_total=self._movements_totals(ids).get(cash_close.id, Decimal("0.00")),
+            movements_total=self._movements_totals(ids).get(cash_close.id, _ZERO),
+            expenses_total=self._expenses_totals(ids).get(cash_close.id, _ZERO),
         )
 
     def list_summaries(self, start: date, end: date) -> list[CashCloseSummary]:
@@ -231,8 +284,7 @@ class MariadbCashRepository:
         Returns:
             Resúmenes ordenados por apertura descendente.
         """
-        dt_start = datetime.combine(start, datetime.min.time())
-        dt_end = datetime.combine(end, datetime.max.time())
+        dt_start, dt_end = _day_range(start, end)
         closes = list(
             self._session.execute(
                 select(CashClose)
@@ -245,27 +297,29 @@ class MariadbCashRepository:
         ids = [c.id for c in closes]
         totals = self._totals_by_method(ids)
         movements = self._movements_totals(ids)
+        expenses = self._expenses_totals(ids)
         return [
             CashCloseSummary(
                 cash_close=c,
                 totals_by_method=totals.get(c.id, {}),
-                movements_total=movements.get(c.id, Decimal("0.00")),
+                movements_total=movements.get(c.id, _ZERO),
+                expenses_total=expenses.get(c.id, _ZERO),
             )
             for c in closes
         ]
 
-    def get_profit_data(self, cash_close_id: int) -> dict:
+    def get_profit_data(self, cash_close_id: int) -> ProfitSummary:
         """Rentabilidad de la sesión con precios y costos históricos.
 
         El ingreso surge de ``sales.total_amount`` (redondeado por ítem) y el
         costo de ``sale_items.cost_at_sale × quantity``; se excluyen anuladas.
+        Los gastos son los movimientos ``EXPENSE`` de la sesión.
 
         Args:
             cash_close_id: PK de la sesión.
 
         Returns:
-            Dict con ``total_revenue``, ``total_cost_estimate``,
-            ``gross_profit``, ``margin_percent``, ``total_sales_count``.
+            ProfitSummary.
         """
         not_cancelled = (
             sales_table.c.cash_close_id == cash_close_id,
@@ -287,19 +341,76 @@ class MariadbCashRepository:
             .join(sales_table, sale_items_table.c.sale_id == sales_table.c.id)
             .where(*not_cancelled)
         ).fetchone()
-
-        revenue = Decimal(str(sales_row.revenue)).quantize(_CENTS, rounding=ROUND_HALF_UP)
-        cost = Decimal(str(cost_row.cost)).quantize(_CENTS, rounding=ROUND_HALF_UP)
-        profit = revenue - cost
-        margin = (
-            (profit / revenue * 100).quantize(_CENTS, rounding=ROUND_HALF_UP)
-            if revenue > 0
-            else Decimal("0.00")
+        return ProfitSummary(
+            total_sales=_money(sales_row.revenue),
+            total_cost=_money(cost_row.cost),
+            expenses_total=self._expenses_totals([cash_close_id]).get(cash_close_id, _ZERO),
+            sales_count=sales_row.sales_count,
         )
-        return {
-            "total_revenue": revenue,
-            "total_cost_estimate": cost,
-            "gross_profit": profit,
-            "margin_percent": margin,
-            "total_sales_count": sales_row.sales_count,
-        }
+
+    # ------------------------------------------------------------------
+    # ProfitReportRepository
+    # ------------------------------------------------------------------
+
+    def list_daily_profit(self, start: date, end: date) -> list[DailyProfit]:
+        """Rentabilidad por día calendario (ventas por fecha de venta).
+
+        Tres consultas agrupadas por ``DATE(...)``: ventas, costo y gastos.
+        Las ventas anuladas no cuentan; los gastos se agrupan por la fecha
+        del movimiento.
+
+        Args:
+            start: Fecha inicial (inclusiva).
+            end: Fecha final (inclusiva).
+
+        Returns:
+            Días con ventas o gastos, en orden ascendente.
+        """
+        dt_start, dt_end = _day_range(start, end)
+        sale_day = func.date(sales_table.c.timestamp).label("day")
+        in_range = (
+            sales_table.c.timestamp.between(dt_start, dt_end),
+            sales_table.c.is_cancelled.is_(False),
+        )
+        sales_rows = self._session.execute(
+            select(
+                sale_day,
+                func.sum(sales_table.c.total_amount).label("revenue"),
+                func.count(sales_table.c.id).label("sales_count"),
+            )
+            .where(*in_range)
+            .group_by(sale_day)
+        ).fetchall()
+        cost_rows = self._session.execute(
+            select(
+                sale_day,
+                func.sum(sale_items_table.c.cost_at_sale * sale_items_table.c.quantity).label("cost"),
+            )
+            .select_from(sale_items_table)
+            .join(sales_table, sale_items_table.c.sale_id == sales_table.c.id)
+            .where(*in_range)
+            .group_by(sale_day)
+        ).fetchall()
+        movement_day = func.date(cash_movements_table.c.created_at).label("day")
+        expense_rows = self._session.execute(
+            select(movement_day, func.sum(-cash_movements_table.c.amount).label("total"))
+            .where(cash_movements_table.c.created_at.between(dt_start, dt_end))
+            .where(cash_movements_table.c.movement_type == CashMovementType.EXPENSE)
+            .group_by(movement_day)
+        ).fetchall()
+
+        sales = {r.day: r for r in sales_rows}
+        costs = {r.day: r.cost for r in cost_rows}
+        expenses = {r.day: r.total for r in expense_rows}
+        return [
+            DailyProfit(
+                day=day,
+                profit=ProfitSummary(
+                    total_sales=_money(sales[day].revenue if day in sales else 0),
+                    total_cost=_money(costs.get(day)),
+                    expenses_total=_money(expenses.get(day)),
+                    sales_count=sales[day].sales_count if day in sales else 0,
+                ),
+            )
+            for day in sorted(set(sales) | set(expenses))
+        ]

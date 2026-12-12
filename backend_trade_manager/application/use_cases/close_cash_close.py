@@ -2,7 +2,7 @@
 
 Bloquea la sesión abierta (las ventas en curso terminan antes y quedan
 incluidas), calcula la rentabilidad con ``cost_at_sale`` y registra el
-efectivo contado.
+efectivo contado. La ganancia neta descuenta los gastos (``EXPENSE``).
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from decimal import Decimal
 
 from backend_trade_manager.application.use_cases.errors import NoOpenCashCloseError
 from backend_trade_manager.domain.models.cash_close import CashCloseSummary
+from backend_trade_manager.domain.models.profit import ProfitSummary
 from backend_trade_manager.domain.ports.cash_repository import CashCloseRepository, CashReportRepository
 
 
@@ -22,11 +23,11 @@ class CloseCashResult:
 
     Attributes:
         summary: Resumen de la sesión cerrada.
-        profit: Datos de rentabilidad (ver ``CashReportRepository.get_profit_data``).
+        profit: Rentabilidad de la sesión (ventas, costo, gastos).
     """
 
     summary: CashCloseSummary
-    profit: dict
+    profit: ProfitSummary
 
 
 class CloseCashClose:
@@ -62,8 +63,8 @@ class CloseCashClose:
         cash_close.close(
             closed_at=datetime.now(),
             closing_amount=closing_amount,
-            gross_profit_estimate=profit["gross_profit"],
-            total_cost_estimate=profit["total_cost_estimate"],
+            gross_profit_estimate=profit.gross_profit,
+            total_cost_estimate=profit.total_cost,
         )
         saved = self._cash_repo.save(cash_close)
         return CloseCashResult(summary=self._report_repo.get_summary(saved), profit=profit)

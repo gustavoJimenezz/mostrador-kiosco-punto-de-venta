@@ -1,6 +1,6 @@
 # Contrato de la API REST — POS genérico
 
-Versión del esquema: migración Alembic `0001_generic`.
+Versión del esquema: migración Alembic `0004_cash_movement_type`.
 Código fuente: `backend_trade_manager/infrastructure/web/routers/`. Hay documentación interactiva (OpenAPI) en `/api/docs`.
 
 ## Índice
@@ -18,6 +18,7 @@ Código fuente: `backend_trade_manager/infrastructure/web/routers/`. Hay documen
 11. [Importación masiva — `/api/import`](#11-importación-masiva--apiimport)
 12. [Tipos compartidos](#12-tipos-compartidos)
 13. [Flujo típico de una caja](#13-flujo-típico-de-una-caja)
+14. [Reportes — `/api/reports`](#14-reportes--apireports)
 
 ---
 
@@ -309,7 +310,11 @@ Devuelve las ventas del día, de la más reciente a la más antigua, incluidas l
 
 Reglas de cálculo:
 - **Totales:** se calculan desde los pagos, **sin contar las ventas anuladas**.
-- **Efectivo esperado:** `opening_amount + total cobrado con CASH + movements_total`. Solo el medio con código `CASH` suma al efectivo esperado.
+- **Efectivo esperado:** `opening_amount + total cobrado con CASH + movements_total`. Solo el medio con código `CASH` suma al efectivo esperado. Todos los tipos de movimiento cuentan para el efectivo esperado.
+- **Ganancia bruta:** `total ventas − total_cost_estimate` (costo con `cost_at_sale`).
+- **Gastos (`expenses_total`):** suma, en valor absoluto, de los movimientos de tipo `EXPENSE`. Se informa como monto positivo.
+- **Ganancia neta:** `gross_profit − expenses_total`. Los retiros (`WITHDRAWAL`) y los pagos a proveedor (`SUPPLIER_PAYMENT`) no la reducen.
+- **Margen (`margin_percent`):** margen bruto **sobre la venta**: `gross_profit / total ventas × 100`. No es el mismo margen que el de las variantes, que se aplica sobre el costo.
 - **Totales por medio:** `totals_by_payment_method` incluye todos los medios activos (con `"0.00"` si no tuvieron ventas) y también los inactivos que sí tuvieron ventas en la caja.
 
 ### GET `/api/cash/state`
@@ -332,6 +337,8 @@ Abre la caja a nombre del usuario de la sesión. Si ya hay una caja abierta, la 
   "total_revenue": "17800.00",
   "total_cost_estimate": "9750.00",
   "gross_profit": "8050.00",
+  "expenses_total": "300.00",
+  "net_profit": "7750.00",
   "margin_percent": "45.22",
   "total_sales_count": 1
 }
@@ -339,6 +346,7 @@ Abre la caja a nombre del usuario de la sesión. Si ya hay una caja abierta, la 
 - `total_revenue` es la suma de `sales.total_amount`.
 - `total_cost_estimate` es la suma de `cost_at_sale × quantity`.
 - Ninguno de los dos cuenta las ventas anuladas.
+- `expenses_total` y `net_profit` se calculan con los movimientos `EXPENSE` de la caja abierta.
 
 ### POST `/api/cash/close`
 Bloquea la caja (las ventas en curso terminan antes de cerrar) y calcula la rentabilidad en el servidor.
@@ -355,13 +363,15 @@ Bloquea la caja (las ventas en curso terminan antes de cerrar) y calcula la rent
   "closing_amount": "8600.00",
   "totals_by_payment_method": [
     { "code": "CASH", "name": "Efectivo", "total": "7800.00" },
-    { "code": "DEBIT", "name": "Débito", "total": "0.00" }
+    { "code": "DEBIT", "name": "Débito", "total": "10000.00" }
   ],
   "total_sales": "17800.00",
   "expected_cash": "8600.00",
   "cash_difference": "0.00",
-  "gross_profit": "8050.00",
   "total_cost_estimate": "9750.00",
+  "gross_profit": "8050.00",
+  "expenses_total": "300.00",
+  "net_profit": "7750.00",
   "margin_percent": "45.22",
   "total_sales_count": 1
 }
@@ -372,18 +382,27 @@ Bloquea la caja (las ventas en curso terminan antes de cerrar) y calcula la rent
 **400**: monto negativo.
 
 ### POST `/api/cash/movements`
-**Request**: monto positivo para un ingreso, negativo para un egreso. No puede ser cero.
+**Request**: `movement_type` es obligatorio. El monto no puede ser cero y su signo tiene que coincidir con el tipo.
+
+| `movement_type` | Signo | Uso | ¿Reduce la ganancia? |
+|-----------------|-------|-----|----------------------|
+| `INCOME` | + | Ingreso de efectivo (reposición de cambio, aporte) | No |
+| `EXPENSE` | − | Gasto del comercio (luz, flete, bolsas, limpieza) | **Sí** |
+| `WITHDRAWAL` | − | Retiro de efectivo del dueño | No |
+| `SUPPLIER_PAYMENT` | − | Pago a proveedor por mercadería (ya cuenta como costo al venderse) | No |
+
 ```json
-{ "cash_close_id": 1, "amount": "-500.00", "description": "Pago a proveedor" }
+{ "cash_close_id": 1, "movement_type": "EXPENSE", "amount": "-300.00", "description": "Flete" }
 ```
 **200**
 ```json
-{ "id": 3, "cash_close_id": 1, "amount": "-500.00", "description": "Pago a proveedor", "created_at": "2026-12-03T15:20:00" }
+{ "id": 3, "cash_close_id": 1, "movement_type": "EXPENSE", "amount": "-300.00", "description": "Flete", "created_at": "2026-12-03T15:20:00" }
 ```
 
 | Código | Cuándo |
 |--------|--------|
-| 400 | Monto cero o descripción vacía |
+| 400 | Monto cero, descripción vacía o signo que no coincide con el tipo |
+| 422 | `movement_type` ausente o inválido |
 | 404 | La caja no existe |
 | 409 | La caja está cerrada |
 
@@ -404,18 +423,24 @@ Devuelve las cajas **abiertas** dentro del rango (ambos extremos incluidos), de 
     "is_open": false,
     "opening_amount": "1000.00",
     "closing_amount": "8600.00",
-    "totals_by_payment_method": [ { "code": "CASH", "name": "Efectivo", "total": "7800.00" } ],
+    "totals_by_payment_method": [
+      { "code": "CASH", "name": "Efectivo", "total": "7800.00" },
+      { "code": "DEBIT", "name": "Débito", "total": "10000.00" }
+    ],
     "movements_total": "-200.00",
     "total_sales": "17800.00",
     "expected_cash": "8600.00",
     "cash_difference": "0.00",
     "gross_profit": "8050.00",
     "total_cost_estimate": "9750.00",
+    "expenses_total": "300.00",
+    "net_profit": "7750.00",
     "margin_percent": "45.22"
   }
 ]
 ```
-- Si la caja sigue abierta, `closing_amount`, `cash_difference`, `gross_profit`, `total_cost_estimate` y `margin_percent` vienen en `null`.
+- Si la caja sigue abierta, `closing_amount`, `cash_difference`, `gross_profit`, `total_cost_estimate`, `net_profit` y `margin_percent` vienen en `null`. `expenses_total` siempre viene.
+- `gross_profit` y `total_cost_estimate` son los valores guardados al cerrar: no cambian aunque después cambien los costos o se anule una venta.
 - **400**: fecha inválida, o `start` posterior a `end`.
 
 ---
@@ -828,8 +853,56 @@ loop por cada venta:
   (el frontend arma el carrito y calcula el total y el vuelto)
   POST /api/sales {items, payments}        → 201 / 409 / 422
 
-POST /api/cash/movements                   → ingresos y egresos durante el turno
-GET  /api/cash/profit                      → resumen previo al cierre
+POST /api/cash/movements {movement_type}   → ingresos, gastos, retiros y pagos a proveedor
+GET  /api/cash/profit                      → resumen previo al cierre (ganancia bruta y neta)
 POST /api/cash/close {closing_amount}      → arqueo
 POST /api/auth/logout
 ```
+
+---
+
+## 14. Reportes — `/api/reports`
+
+| Método | Ruta | Auth | Descripción |
+|--------|------|------|-------------|
+| GET | `/api/reports/profit?start=&end=` | auth | Ganancia por día y total del período |
+
+### GET `/api/reports/profit?start=YYYY-MM-DD&end=YYYY-MM-DD`
+Agrupa la ganancia **por día calendario**, sin importar a qué caja pertenece cada venta. Una caja que cierra pasada la medianoche o varias cajas en el mismo día no alteran el resultado.
+
+- Las ventas no anuladas se agrupan por la fecha de la venta (`sales.timestamp`).
+- Los gastos (`EXPENSE`) se agrupan por la fecha del movimiento.
+- `days` incluye solo los días con ventas o gastos, de más antiguo a más reciente.
+- `totals` es la suma de todos los días del rango.
+- Las fórmulas son las de la sección 5: `gross_profit = total_sales − total_cost`, `net_profit = gross_profit − expenses_total` y `margin_percent` es el margen bruto sobre la venta.
+- A diferencia del historial de cajas, el costo sale de `sale_items.cost_at_sale` en el momento de la consulta. Si se anula una venta, deja de contar.
+
+**200**
+```json
+{
+  "start": "2026-12-01",
+  "end": "2026-12-31",
+  "days": [
+    {
+      "date": "2026-12-03",
+      "total_sales": "17800.00",
+      "total_cost": "9750.00",
+      "gross_profit": "8050.00",
+      "expenses_total": "300.00",
+      "net_profit": "7750.00",
+      "margin_percent": "45.22",
+      "sales_count": 1
+    }
+  ],
+  "totals": {
+    "total_sales": "17800.00",
+    "total_cost": "9750.00",
+    "gross_profit": "8050.00",
+    "expenses_total": "300.00",
+    "net_profit": "7750.00",
+    "margin_percent": "45.22",
+    "sales_count": 1
+  }
+}
+```
+**400**: fecha inválida, `start` posterior a `end` o rango mayor a 366 días.

@@ -27,7 +27,7 @@ from backend_trade_manager.infrastructure.persistence.database import (
 )
 from backend_trade_manager.infrastructure.persistence.mappings import configure_mappings
 from backend_trade_manager.infrastructure.web.logging_config import setup_logging
-from backend_trade_manager.infrastructure.web.routers import admin, auth, cash, import_, pos, settings
+from backend_trade_manager.infrastructure.web.routers import admin, auth, cash, import_, pos, reports, settings
 
 logger = logging.getLogger(__name__)
 
@@ -153,6 +153,7 @@ def create_app() -> FastAPI:
     app.include_router(auth.router)
     app.include_router(pos.router)
     app.include_router(cash.router)
+    app.include_router(reports.router)
     app.include_router(admin.router)
     app.include_router(import_.router)
     app.include_router(settings.router)

@@ -11,6 +11,7 @@ from typing import Optional, Protocol, runtime_checkable
 
 from backend_trade_manager.domain.models.cash_close import CashClose, CashCloseSummary
 from backend_trade_manager.domain.models.cash_movement import CashMovement
+from backend_trade_manager.domain.models.profit import DailyProfit, ProfitSummary
 
 
 @runtime_checkable
@@ -115,14 +116,33 @@ class CashReportRepository(Protocol):
         """
         ...
 
-    def get_profit_data(self, cash_close_id: int) -> dict:
-        """Rentabilidad de la sesión según ``price_at_sale``/``cost_at_sale``.
+    def get_profit_data(self, cash_close_id: int) -> ProfitSummary:
+        """Rentabilidad de la sesión según ``cost_at_sale`` y sus gastos.
 
         Args:
             cash_close_id: PK de la sesión.
 
         Returns:
-            Dict con ``total_revenue``, ``total_cost_estimate``,
-            ``gross_profit``, ``margin_percent``, ``total_sales_count``.
+            ProfitSummary con ventas, costo, gastos y cantidad de ventas.
+        """
+        ...
+
+
+@runtime_checkable
+class ProfitReportRepository(Protocol):
+    """Puerto de consulta para la rentabilidad agrupada por día."""
+
+    def list_daily_profit(self, start: date, end: date) -> list[DailyProfit]:
+        """Rentabilidad por día calendario dentro del rango.
+
+        Las ventas (no anuladas) se agrupan por la fecha de la venta y los
+        gastos por la fecha del movimiento, sin importar a qué caja pertenecen.
+
+        Args:
+            start: Fecha inicial (inclusiva).
+            end: Fecha final (inclusiva).
+
+        Returns:
+            Solo los días con ventas o gastos, en orden ascendente.
         """
         ...

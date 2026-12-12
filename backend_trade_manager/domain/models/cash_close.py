@@ -114,11 +114,13 @@ class CashCloseSummary:
         totals_by_method: Total cobrado por código de medio de pago
             (solo ventas no anuladas).
         movements_total: Suma neta de movimientos manuales (ingresos − egresos).
+        expenses_total: Gastos (movimientos ``EXPENSE``) en valor absoluto.
     """
 
     cash_close: CashClose
     totals_by_method: dict[str, Decimal] = field(default_factory=dict)
     movements_total: Decimal = Decimal("0.00")
+    expenses_total: Decimal = Decimal("0.00")
 
     @property
     def total_sales(self) -> Decimal:

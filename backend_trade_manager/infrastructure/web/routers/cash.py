@@ -11,7 +11,7 @@ Endpoints:
 
 Los totales se informan por medio de pago (``totals_by_payment_method``),
 calculados desde ``sale_payments``; solo el código ``CASH`` suma al
-efectivo esperado.
+efectivo esperado. La ganancia neta descuenta los movimientos ``EXPENSE``.
 """
 
 from __future__ import annotations
@@ -30,6 +30,8 @@ from backend_trade_manager.application.use_cases.errors import NoOpenCashCloseEr
 from backend_trade_manager.application.use_cases.get_or_open_cash_close import GetOrOpenCashClose
 from backend_trade_manager.application.use_cases.list_cash_closes import ListCashCloses
 from backend_trade_manager.domain.models.cash_close import CashCloseSummary
+from backend_trade_manager.domain.models.cash_movement import CashMovement, CashMovementType
+from backend_trade_manager.domain.models.profit import ProfitSummary
 from backend_trade_manager.domain.ports.payment_method_repository import PaymentMethodRepository
 from backend_trade_manager.infrastructure.persistence.mariadb_cash_repository import MariadbCashRepository
 from backend_trade_manager.infrastructure.web.dependencies import (
@@ -41,6 +43,8 @@ from backend_trade_manager.infrastructure.web.dependencies import (
 from backend_trade_manager.infrastructure.web.schemas import parse_decimal
 
 router = APIRouter(prefix="/api/cash", tags=["cash"])
+
+_CENTS = Decimal("0.01")
 
 
 # ---------------------------------------------------------------------------
@@ -75,13 +79,15 @@ class CloseCashRequest(BaseModel):
 
 class AddMovementRequest(BaseModel):
     cash_close_id: int
-    amount: str  # positivo = ingreso, negativo = egreso
+    movement_type: CashMovementType
+    amount: str  # positivo = ingreso (INCOME), negativo = egreso (resto de tipos)
     description: str
 
 
 class MovementResponse(BaseModel):
     id: int
     cash_close_id: int
+    movement_type: CashMovementType
     amount: str
     description: str
     created_at: str
@@ -145,15 +151,79 @@ def _state(
     )
 
 
-def _margin(summary: CashCloseSummary) -> Optional[str]:
-    """Margen sobre ventas de una sesión cerrada (ganancia / ventas × 100)."""
-    gross = summary.cash_close.gross_profit_estimate
-    if gross is None:
-        return None
+def _closed_profit_fields(summary: CashCloseSummary) -> dict:
+    """Rentabilidad persistida al cierre de una sesión, para el historial.
+
+    Usa ``gross_profit_estimate`` y ``total_cost_estimate`` guardados al
+    cerrar, de modo que el historial no cambia aunque cambien los costos o se
+    anule una venta después del cierre. Si la sesión sigue abierta, los campos
+    de rentabilidad vienen en None.
+
+    Args:
+        summary: Resumen de la sesión.
+
+    Returns:
+        Dict con ``gross_profit``, ``total_cost_estimate``, ``expenses_total``,
+        ``net_profit`` y ``margin_percent``.
+    """
+    cc = summary.cash_close
+    fields: dict = {
+        "gross_profit": None,
+        "total_cost_estimate": None,
+        "expenses_total": str(summary.expenses_total),
+        "net_profit": None,
+        "margin_percent": None,
+    }
+    if cc.gross_profit_estimate is None:
+        return fields
+    gross = Decimal(str(cc.gross_profit_estimate))
     revenue = summary.total_sales
-    if revenue == 0:
-        return "0.00"
-    return str((Decimal(str(gross)) / revenue * 100).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+    margin = (gross / revenue * 100).quantize(_CENTS, rounding=ROUND_HALF_UP) if revenue > 0 else Decimal("0.00")
+    fields.update(
+        gross_profit=str(gross),
+        total_cost_estimate=str(cc.total_cost_estimate) if cc.total_cost_estimate is not None else None,
+        net_profit=str((gross - summary.expenses_total).quantize(_CENTS, rounding=ROUND_HALF_UP)),
+        margin_percent=str(margin),
+    )
+    return fields
+
+
+def _profit_fields(profit: ProfitSummary) -> dict:
+    """Campos de rentabilidad comunes a ``/profit`` y ``/close``.
+
+    Args:
+        profit: Rentabilidad calculada.
+
+    Returns:
+        Dict con montos serializados como string.
+    """
+    return {
+        "total_cost_estimate": str(profit.total_cost),
+        "gross_profit": str(profit.gross_profit),
+        "expenses_total": str(profit.expenses_total),
+        "net_profit": str(profit.net_profit),
+        "margin_percent": str(profit.margin_percent),
+        "total_sales_count": profit.sales_count,
+    }
+
+
+def _movement_response(m: CashMovement) -> MovementResponse:
+    """Serializa un movimiento manual de caja.
+
+    Args:
+        m: Movimiento persistido.
+
+    Returns:
+        MovementResponse.
+    """
+    return MovementResponse(
+        id=m.id,
+        cash_close_id=m.cash_close_id,
+        movement_type=m.movement_type,
+        amount=str(m.amount),
+        description=m.description,
+        created_at=m.created_at.isoformat(),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -200,22 +270,8 @@ def get_profit(
 ):
     """Rentabilidad estimada de la sesión abierta (ceros si no hay)."""
     cash_close = cash_repo.get_open()
-    if cash_close is None:
-        return {
-            "total_revenue": "0.00",
-            "total_cost_estimate": "0.00",
-            "gross_profit": "0.00",
-            "margin_percent": "0.00",
-            "total_sales_count": 0,
-        }
-    data = cash_repo.get_profit_data(cash_close.id)
-    return {
-        "total_revenue": str(data["total_revenue"]),
-        "total_cost_estimate": str(data["total_cost_estimate"]),
-        "gross_profit": str(data["gross_profit"]),
-        "margin_percent": str(data["margin_percent"]),
-        "total_sales_count": data["total_sales_count"],
-    }
+    profit = cash_repo.get_profit_data(cash_close.id) if cash_close is not None else ProfitSummary()
+    return {"total_revenue": str(profit.total_sales), **_profit_fields(profit)}
 
 
 @router.post("/close")
@@ -247,10 +303,7 @@ def close_cash(
         "total_sales": str(summary.total_sales),
         "expected_cash": str(summary.expected_cash),
         "cash_difference": str(summary.cash_difference) if summary.cash_difference is not None else None,
-        "gross_profit": str(profit["gross_profit"]),
-        "total_cost_estimate": str(profit["total_cost_estimate"]),
-        "margin_percent": str(profit["margin_percent"]),
-        "total_sales_count": profit["total_sales_count"],
+        **_profit_fields(profit),
     }
 
 
@@ -261,7 +314,7 @@ def add_movement(
     cash_repo: MariadbCashRepository = Depends(get_cash_repo),
     _auth: dict = Depends(require_auth),
 ):
-    """Registra un movimiento manual (signo + ingreso, signo − egreso)."""
+    """Registra un movimiento manual tipado (+ ingreso, − egreso)."""
     amount = parse_decimal(body.amount, "amount")
     cash_close = cash_repo.get_by_id(body.cash_close_id)
     if cash_close is None:
@@ -271,6 +324,7 @@ def add_movement(
     try:
         movement = AddCashMovement(cash_repo).execute(
             cash_close_id=body.cash_close_id,
+            movement_type=body.movement_type,
             amount=amount,
             description=body.description,
         )
@@ -278,13 +332,7 @@ def add_movement(
     except ValueError as exc:
         session.rollback()
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    return MovementResponse(
-        id=movement.id,
-        cash_close_id=movement.cash_close_id,
-        amount=str(movement.amount),
-        description=movement.description,
-        created_at=movement.created_at.isoformat(),
-    )
+    return _movement_response(movement)
 
 
 @router.get("/history")
@@ -320,9 +368,7 @@ def list_cash_history(
                 "total_sales": str(s.total_sales),
                 "expected_cash": str(s.expected_cash),
                 "cash_difference": str(s.cash_difference) if s.cash_difference is not None else None,
-                "gross_profit": str(cc.gross_profit_estimate) if cc.gross_profit_estimate is not None else None,
-                "total_cost_estimate": str(cc.total_cost_estimate) if cc.total_cost_estimate is not None else None,
-                "margin_percent": _margin(s),
+                **_closed_profit_fields(s),
             }
         )
     return result
@@ -335,13 +381,4 @@ def list_movements_for_close(
     _auth: dict = Depends(require_auth),
 ):
     """Lista los movimientos manuales de una sesión de caja."""
-    return [
-        {
-            "id": m.id,
-            "cash_close_id": m.cash_close_id,
-            "amount": str(m.amount),
-            "description": m.description,
-            "created_at": m.created_at.isoformat(),
-        }
-        for m in cash_repo.list_by_cash_close(cash_close_id)
-    ]
+    return [_movement_response(m) for m in cash_repo.list_by_cash_close(cash_close_id)]

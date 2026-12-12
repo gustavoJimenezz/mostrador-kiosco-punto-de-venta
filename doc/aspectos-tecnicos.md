@@ -124,6 +124,7 @@ erDiagram
     cash_movements {
         int id PK
         int cash_close_id FK
+        enum movement_type
         decimal amount
         string description
         datetime created_at
@@ -199,6 +200,12 @@ Sesión de caja (cash_closes)
 - Cada sesión guarda el usuario que la abrió (user_id).
 - Los totales por medio de pago no se acumulan en columnas: se calculan desde sale_payments (sin las ventas anuladas).
 - Efectivo esperado = apertura + cobros en CASH + movimientos manuales.
+
+Movimientos de caja y ganancia (cash_movements)
+- Cada movimiento manual tiene un movement_type: INCOME (+), EXPENSE (−), WITHDRAWAL (−) o SUPPLIER_PAYMENT (−). El signo del monto tiene que coincidir con el tipo.
+- Todos los tipos cuentan para el efectivo esperado. Solo EXPENSE (luz, flete, bolsas) reduce la ganancia: los retiros del dueño no son pérdida y los pagos a proveedor ya entran como costo (cost_at_sale) cuando se vende la mercadería.
+- Ganancia bruta = ventas − costo de mercadería (cost_at_sale). Ganancia neta = ganancia bruta − gastos (EXPENSE). El margen del arqueo es el margen bruto sobre la venta (ganancia bruta / ventas × 100).
+- La ganancia por día (GET /api/reports/profit) agrupa las ventas por fecha de venta y los gastos por fecha del movimiento, sin importar la caja.
 
 
 Stack Tecnológico Completo:

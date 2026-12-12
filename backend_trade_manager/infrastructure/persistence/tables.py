@@ -28,6 +28,7 @@ from sqlalchemy import (
     Table,
 )
 
+from backend_trade_manager.domain.models.cash_movement import CashMovementType
 from backend_trade_manager.domain.models.stock_movement import MovementType
 from backend_trade_manager.domain.models.store_settings import BusinessMode
 from backend_trade_manager.domain.models.user import UserRole
@@ -226,10 +227,16 @@ cash_movements_table = Table(
         ForeignKey("cash_closes.id", ondelete="RESTRICT"),
         nullable=False,
     ),
+    Column(
+        "movement_type",
+        SAEnum(CashMovementType, values_callable=_values, name="cash_movement_type_enum"),
+        nullable=False,
+    ),
     Column("amount", MONEY, nullable=False),
     Column("description", String(250), nullable=False),
     Column("created_at", DateTime, nullable=False),
     Index("ix_cash_movements_cash_close_id", "cash_close_id"),
+    Index("ix_cash_movements_created_at", "created_at"),
 )
 
 # ---------------------------------------------------------------------------
