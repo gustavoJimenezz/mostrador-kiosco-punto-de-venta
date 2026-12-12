@@ -8,7 +8,7 @@ import { useEffect, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { formatMoney, formatQuantity } from '../../../shared/lib/format'
 import { cartTotals, lineSubtotal, useCartStore } from '../hooks/useCartStore'
 import { focusSearchInput } from '../lib/searchFocus'
-import { isFractionalUnit } from '../lib/units'
+import { isFractionalUnit } from '../../../shared/lib/units'
 import type { CartItem } from '../types'
 
 /** Evita que un clic en un botón saque el foco del buscador. */

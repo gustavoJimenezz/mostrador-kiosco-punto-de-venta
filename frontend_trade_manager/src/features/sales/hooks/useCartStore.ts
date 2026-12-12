@@ -8,7 +8,7 @@
 
 import { create } from 'zustand'
 import { lineSubtotalCents, parseScaled, toDecimalString } from '../../../shared/lib/decimal'
-import { isFractionalUnit } from '../lib/units'
+import { isFractionalUnit } from '../../../shared/lib/units'
 import type { CartItem, VariantResponse } from '../types'
 
 const QTY_SCALE = 3

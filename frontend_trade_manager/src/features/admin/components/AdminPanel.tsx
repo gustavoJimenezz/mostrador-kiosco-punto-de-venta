@@ -5,20 +5,24 @@
 
 import { useState } from 'react'
 import { CashHistoryView } from '../../cash'
+import { InventoryView } from '../../catalog'
 import './AdminPanel.css'
 
 /** Secciones disponibles del panel de administrador. */
-type AdminSection = 'cash_history'
+type AdminSection = 'inventory' | 'cash_history'
 
 interface NavItem {
   key: AdminSection
   label: string
 }
 
-const NAV_ITEMS: NavItem[] = [{ key: 'cash_history', label: 'Historial de caja' }]
+const NAV_ITEMS: NavItem[] = [
+  { key: 'inventory', label: 'Inventario' },
+  { key: 'cash_history', label: 'Historial de caja' },
+]
 
 export function AdminPanel() {
-  const [section, setSection] = useState<AdminSection>('cash_history')
+  const [section, setSection] = useState<AdminSection>('inventory')
 
   return (
     <div className="admin-panel">
@@ -36,7 +40,10 @@ export function AdminPanel() {
         ))}
       </nav>
 
-      <section className="admin-content">{section === 'cash_history' && <CashHistoryView />}</section>
+      <section className="admin-content">
+        {section === 'inventory' && <InventoryView />}
+        {section === 'cash_history' && <CashHistoryView />}
+      </section>
     </div>
   )
 }
