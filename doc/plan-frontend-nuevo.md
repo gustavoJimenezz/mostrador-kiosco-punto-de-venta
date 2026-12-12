@@ -76,7 +76,7 @@ Tomada de `frontend-backup/src/index.css`. Se define con variables CSS en `:root
 | 7 | Cierre de caja / arqueo ✅ | botón en el panel de venta | `pages/CashCloseView.tsx` | Modal de confirmación con efectivo contado (`features/cash/components/CloseCashModal.tsx`). Usa `expected_cash` y `cash_difference` del servidor; muestra ganancia bruta, gastos y ganancia neta. Al aceptar, vuelve la apertura obligatoria |
 | 8 | Acceso al panel de administrador ✅ | — | `App.tsx` | Modal igual al login (usuarios con rol `admin` + PIN) vía `POST /api/auth/login`: la sesión pasa al admin elegido. Panel vacío por ahora (`features/admin/`) |
 | 9 | Admin › Inventario (productos y categorías) | F5 | `pages/admin/InventoryView.tsx` | Producto con variantes |
-| 10 | Admin › Historial de caja | — | `pages/admin/CashHistoryView.tsx` | Totales por medio de pago |
+| 10 | Admin › Historial de caja ✅ | — | `pages/admin/CashHistoryView.tsx` | Primera sección del sidebar de administración (`features/cash/components/CashHistoryView.tsx`). Lista por rango de fechas vía `GET /api/cash/history` con resumen (ventas y ganancia neta totales). Clic/Enter en una fila abre el detalle (`CashCloseDetail.tsx`): totales por medio de pago, rentabilidad, conciliación y movimientos manuales (`GET /api/cash/movements/{id}`); Esc vuelve |
 | 11 | Admin › Historial de ventas (con anulación) | F8 | `pages/admin/SalesHistoryView.tsx` | Pagos mixtos |
 | 12 | Admin › Editar stock | — (atajo a definir) | `pages/admin/StockEditView.tsx` | Ajuste (`ADJUSTMENT`) indicando el stock final |
 | 13 | Admin › Inyectar stock | F7 | `pages/admin/StockInjectView.tsx` | Reposición (`RESTOCK`) |

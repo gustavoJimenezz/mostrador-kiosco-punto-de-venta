@@ -1,17 +1,42 @@
 /**
- * Panel de administrador. Por ahora vacío: las secciones (inventario, historial de caja y de ventas,
- * stock, importación, etc.) se agregan una por vez según `doc/plan-frontend-nuevo.md`.
+ * Panel de administrador: menú lateral con las secciones y área de contenido con la sección activa.
+ * Las secciones se agregan una por vez según `doc/plan-frontend-nuevo.md`.
  */
 
+import { useState } from 'react'
+import { CashHistoryView } from '../../cash'
 import './AdminPanel.css'
 
+/** Secciones disponibles del panel de administrador. */
+type AdminSection = 'cash_history'
+
+interface NavItem {
+  key: AdminSection
+  label: string
+}
+
+const NAV_ITEMS: NavItem[] = [{ key: 'cash_history', label: 'Historial de caja' }]
+
 export function AdminPanel() {
+  const [section, setSection] = useState<AdminSection>('cash_history')
+
   return (
-    <section className="admin-panel">
-      <header className="admin-panel-header">
-        <h1 className="admin-panel-title">Panel de administrador</h1>
-      </header>
-      <div className="admin-panel-empty">Todavía no hay secciones disponibles.</div>
-    </section>
+    <div className="admin-panel">
+      <nav className="admin-sidebar" aria-label="Secciones de administración">
+        {NAV_ITEMS.map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            className={`admin-sidebar-item${section === item.key ? ' active' : ''}`}
+            aria-current={section === item.key ? 'page' : undefined}
+            onClick={() => setSection(item.key)}
+          >
+            {item.label}
+          </button>
+        ))}
+      </nav>
+
+      <section className="admin-content">{section === 'cash_history' && <CashHistoryView />}</section>
+    </div>
   )
 }

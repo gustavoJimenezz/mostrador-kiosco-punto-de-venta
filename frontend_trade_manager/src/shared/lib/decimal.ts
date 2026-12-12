@@ -31,3 +31,21 @@ export function toDecimalString(scaled: number, scale: number): string {
 export function lineSubtotalCents(priceCents: number, quantityMilli: number): number {
   return Math.floor((priceCents * quantityMilli + 500) / 1000)
 }
+
+const SIGNED_MONEY = /^(-?)(\d+)(?:\.(\d{1,2}))?$/
+
+/**
+ * Suma montos con signo (2 decimales) en centavos y devuelve el texto decimal.
+ * Los valores no numéricos se ignoran. Ej.: `sumMoney(["10.50", "-3"])` → `"7.50"`.
+ */
+export function sumMoney(values: string[]): string {
+  let cents = 0
+  for (const value of values) {
+    const match = SIGNED_MONEY.exec(value.trim())
+    if (!match) continue
+    const [, sign, integer, decimals = ''] = match
+    const amount = Number(integer + decimals.padEnd(2, '0'))
+    cents += sign ? -amount : amount
+  }
+  return toDecimalString(cents, 2)
+}

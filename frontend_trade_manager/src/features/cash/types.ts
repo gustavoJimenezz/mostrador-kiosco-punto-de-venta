@@ -28,6 +28,40 @@ export interface OpenCashRequest {
   opening_amount: string
 }
 
+/** Caja del historial (`GET /api/cash/history`). Los campos de cierre son `null` mientras está abierta. */
+export interface CashHistoryItem {
+  id: number
+  user_id: number
+  opened_at: string
+  closed_at: string | null
+  is_open: boolean
+  opening_amount: string
+  closing_amount: string | null
+  totals_by_payment_method: PaymentMethodTotal[]
+  movements_total: string
+  total_sales: string
+  expected_cash: string
+  cash_difference: string | null
+  gross_profit: string | null
+  total_cost_estimate: string | null
+  expenses_total: string | null
+  net_profit: string | null
+  margin_percent: string | null
+}
+
+/** Tipo de movimiento manual de caja. */
+export type CashMovementType = 'INCOME' | 'EXPENSE' | 'WITHDRAWAL' | 'SUPPLIER_PAYMENT'
+
+/** Movimiento manual de una caja (`GET /api/cash/movements/{cash_close_id}`). */
+export interface CashMovement {
+  id: number
+  cash_close_id: number
+  movement_type: CashMovementType
+  amount: string
+  description: string
+  created_at: string
+}
+
 /** Body de `POST /api/cash/close`. */
 export interface CloseCashRequest {
   closing_amount: string
