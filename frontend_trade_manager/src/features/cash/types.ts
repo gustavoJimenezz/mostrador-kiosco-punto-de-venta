@@ -27,3 +27,26 @@ export interface CashStateResponse {
 export interface OpenCashRequest {
   opening_amount: string
 }
+
+/** Body de `POST /api/cash/close`. */
+export interface CloseCashRequest {
+  closing_amount: string
+}
+
+/** Respuesta de `POST /api/cash/close`: arqueo y rentabilidad calculados en el servidor. */
+export interface CashCloseResponse {
+  id: number
+  closed_at: string
+  closing_amount: string
+  totals_by_payment_method: PaymentMethodTotal[]
+  total_sales: string
+  expected_cash: string
+  /** `closing_amount − expected_cash`: positivo = sobrante, negativo = faltante. */
+  cash_difference: string
+  total_cost_estimate: string
+  gross_profit: string
+  expenses_total: string
+  net_profit: string
+  margin_percent: string
+  total_sales_count: number
+}

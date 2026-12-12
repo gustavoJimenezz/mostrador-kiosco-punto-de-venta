@@ -147,6 +147,7 @@
   text-transform: uppercase;
 }
 .sales-actions-hint { font-size: 12px; color: var(--text-secondary); text-align: center; }
+.sales-close-cash-btn { margin-top: 4px; font-weight: 600; }
 
 /* ===== Carrito ===== */
 .sales-cart .table td { vertical-align: middle; }

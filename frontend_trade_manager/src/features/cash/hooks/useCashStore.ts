@@ -7,7 +7,7 @@
 
 import { create } from 'zustand'
 import { cashService } from '../services/cashService'
-import type { CashStateResponse } from '../types'
+import type { CashCloseResponse, CashStateResponse } from '../types'
 
 export type CashStatus = 'unknown' | 'ready' | 'error'
 
@@ -18,6 +18,12 @@ interface CashStore {
   refresh: () => Promise<void>
   /** Abre la caja con el monto inicial (2 decimales). Propaga `ApiError` si falla. */
   open: (openingAmount: string) => Promise<void>
+  /**
+   * Cierra la caja con el efectivo contado (2 decimales) y devuelve el arqueo.
+   * No actualiza `state`: quien llama ejecuta `refresh()` tras mostrar el resultado,
+   * para que la apertura obligatoria no tape el resumen. Propaga `ApiError` si falla.
+   */
+  close: (closingAmount: string) => Promise<CashCloseResponse>
   /** Limpia el estado (al cerrar sesión). */
   reset: () => void
 }
@@ -39,6 +45,8 @@ export const useCashStore = create<CashStore>((set) => ({
     const state = await cashService.open({ opening_amount: openingAmount })
     set({ status: 'ready', state })
   },
+
+  close: (closingAmount) => cashService.close({ closing_amount: closingAmount }),
 
   reset: () => set({ status: 'unknown', state: null }),
 }))

@@ -1,5 +1,5 @@
 /**
- * Acciones de la venta: consultar precio (F10) y cobrar (F12 / F4).
+ * Acciones de la venta: consultar precio (F10), cobrar (F12 / F4) y cerrar caja (sin atajo).
  * "Cobrar" se habilita solo cuando hay productos en el carrito.
  */
 
@@ -10,9 +10,11 @@ interface SaleActionsProps {
   onPriceCheck: () => void
   /** Abre el modal de cobro. */
   onCheckout: () => void
+  /** Abre la confirmación de cierre de caja. */
+  onCloseCash: () => void
 }
 
-export function SaleActions({ onPriceCheck, onCheckout }: SaleActionsProps) {
+export function SaleActions({ onPriceCheck, onCheckout, onCloseCash }: SaleActionsProps) {
   const hasItems = useCartStore((state) => state.items.length > 0)
 
   return (
@@ -39,6 +41,14 @@ export function SaleActions({ onPriceCheck, onCheckout }: SaleActionsProps) {
         [F12] Cobrar
       </button>
       <p className="sales-actions-hint">(Abre el modal para finalizar o cancelar la compra)</p>
+      <button
+        type="button"
+        className="btn btn-danger-ghost btn-full sales-close-cash-btn"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={onCloseCash}
+      >
+        Cerrar caja
+      </button>
     </section>
   )
 }

@@ -73,7 +73,7 @@ Tomada de `frontend-backup/src/index.css`. Se define con variables CSS en `:root
 | 4 | Cobro y vuelto (modal) ✅ | F4 / F12 | `components/ChangeDialog.tsx` | Medios de pago desde la API (un medio por venta; pagos mixtos pendientes) |
 | 5 | Movimientos de caja (ingresos y egresos) | — (F10 pasa a Consultar precio; atajo a definir) | `pages/CashView.tsx` | Cada movimiento lleva tipo: ingreso, gasto, retiro o pago a proveedor (`movement_type`) |
 | 6 | Calendario de cajas (con notas) | — | `pages/CalendarView.tsx` | Totales por medio de pago |
-| 7 | Cierre de caja / arqueo | botón | `pages/CashCloseView.tsx` | Usa `expected_cash` y `cash_difference` del servidor; muestra ganancia bruta, gastos y ganancia neta |
+| 7 | Cierre de caja / arqueo ✅ | botón en el panel de venta | `pages/CashCloseView.tsx` | Modal de confirmación con efectivo contado (`features/cash/components/CloseCashModal.tsx`). Usa `expected_cash` y `cash_difference` del servidor; muestra ganancia bruta, gastos y ganancia neta. Al aceptar, vuelve la apertura obligatoria |
 | 8 | Acceso al panel de administrador ✅ | — | `App.tsx` | Modal igual al login (usuarios con rol `admin` + PIN) vía `POST /api/auth/login`: la sesión pasa al admin elegido. Panel vacío por ahora (`features/admin/`) |
 | 9 | Admin › Inventario (productos y categorías) | F5 | `pages/admin/InventoryView.tsx` | Producto con variantes |
 | 10 | Admin › Historial de caja | — | `pages/admin/CashHistoryView.tsx` | Totales por medio de pago |

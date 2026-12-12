@@ -2,13 +2,14 @@
  * Panel principal de venta (F1).
  * Columna izquierda: buscador, carrito e historial del día. Columna derecha: resumen y acciones.
  * F10 abre "Consultar precio"; F12 / F4 abren el cobro si hay productos en el carrito.
+ * El botón "Cerrar caja" abre su confirmación (sin atajo).
  * Los atajos se ignoran mientras haya un modal abierto (propio o externo, vía `shortcutsEnabled`)
  * o la caja esté cerrada.
  */
 
 import { useCallback, useEffect, useState } from 'react'
 import { formatMoney } from '../../../shared/lib/format'
-import { useCashStore } from '../../cash'
+import { CloseCashModal, useCashStore } from '../../cash'
 import { useCartStore } from '../hooks/useCartStore'
 import type { CheckoutResult } from '../hooks/useCheckout'
 import { CartTable } from './CartTable'
@@ -21,7 +22,7 @@ import { SaleSummary } from './SaleSummary'
 import { focusSearchInput } from '../lib/searchFocus'
 import './SalesPanel.css'
 
-type PanelModal = 'none' | 'priceCheck' | 'checkout'
+type PanelModal = 'none' | 'priceCheck' | 'checkout' | 'closeCash'
 
 const TOAST_MS = 5000
 
@@ -38,6 +39,7 @@ export function SalesPanel({ shortcutsEnabled = true }: SalesPanelProps) {
 
   const closeModal = useCallback(() => setModal('none'), [])
   const openPriceCheck = useCallback(() => setModal('priceCheck'), [])
+  const openCloseCash = useCallback(() => setModal('closeCash'), [])
   const openCheckout = useCallback(() => {
     if (hasItems) setModal('checkout')
   }, [hasItems])
@@ -81,10 +83,11 @@ export function SalesPanel({ shortcutsEnabled = true }: SalesPanelProps) {
       <aside className="sales-side">
         <SaleSummary />
         {toast && <p className="msg msg-success sales-toast" role="status">{toast}</p>}
-        <SaleActions onPriceCheck={openPriceCheck} onCheckout={openCheckout} />
+        <SaleActions onPriceCheck={openPriceCheck} onCheckout={openCheckout} onCloseCash={openCloseCash} />
       </aside>
       {modal === 'priceCheck' && <PriceCheckModal onClose={closeModal} />}
       {modal === 'checkout' && <CheckoutModal onClose={closeModal} onSuccess={handleSaleDone} />}
+      {modal === 'closeCash' && <CloseCashModal onClose={closeModal} hasPendingItems={hasItems} />}
     </div>
   )
 }

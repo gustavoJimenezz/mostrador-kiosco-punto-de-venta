@@ -79,6 +79,8 @@ body {
 .btn-secondary:hover:not(:disabled) { background: var(--btn-sec-hover); }
 .btn-success   { background: var(--success);    color: var(--text-on-primary); }
 .btn-success:hover:not(:disabled)   { background: var(--success-hover); }
+.btn-danger    { background: var(--danger);     color: var(--text-on-primary); }
+.btn-danger:hover:not(:disabled)    { background: var(--danger-hover); }
 .btn-danger-ghost { background: transparent; color: var(--danger); border: 1px solid var(--danger); }
 .btn-danger-ghost:hover:not(:disabled) { background: var(--danger-light); }
 .btn-sm   { padding: 4px 10px; font-size: 12px; }
