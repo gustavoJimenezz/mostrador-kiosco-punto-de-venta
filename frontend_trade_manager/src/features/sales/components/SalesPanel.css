@@ -197,3 +197,30 @@
 .price-check-stock.is-low { color: var(--danger); font-weight: 600; }
 .price-check-price { font-size: 15px; font-weight: 700; color: var(--primary); white-space: nowrap; }
 .price-check-error { color: var(--danger); }
+
+/* Modal de cobro (F12 / F4) */
+.checkout { display: flex; flex-direction: column; gap: 4px; }
+.checkout-total,
+.checkout-change {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 14px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+.checkout-total { padding-bottom: 12px; margin-bottom: 8px; border-bottom: 1px solid var(--border); }
+.checkout-total-amount { font-size: 32px; font-weight: 800; color: var(--success); white-space: nowrap; }
+.checkout-methods { display: flex; flex-wrap: wrap; gap: 8px; }
+.checkout-methods .btn { flex: 1; }
+.checkout-hint { font-size: 13px; color: var(--text-hint); }
+.checkout-received { font-size: 22px; font-weight: 700; text-align: right; }
+.checkout-change { padding: 10px 0 14px; }
+.checkout-change-amount { font-size: 28px; font-weight: 800; color: var(--primary); white-space: nowrap; }
+.checkout-change.is-insufficient .checkout-change-amount { font-size: 18px; color: var(--danger); }
+.checkout-actions { display: flex; gap: 10px; }
+.checkout-actions .btn { flex: 1; }
+
+/* Aviso de venta registrada */
+.sales-toast { margin: 0; font-weight: 600; text-align: center; }

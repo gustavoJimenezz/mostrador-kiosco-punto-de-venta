@@ -1,33 +1,69 @@
 /**
  * Panel principal de venta (F1).
  * Columna izquierda: buscador, carrito e historial del día. Columna derecha: resumen y acciones.
- * F10 abre el modal "Consultar precio".
+ * F10 abre "Consultar precio"; F12 / F4 abren el cobro si hay productos en el carrito.
+ * Los atajos se ignoran mientras haya un modal abierto o la caja esté cerrada.
  */
 
 import { useCallback, useEffect, useState } from 'react'
+import { formatMoney } from '../../../shared/lib/format'
+import { useCashStore } from '../../cash'
+import { useCartStore } from '../hooks/useCartStore'
+import type { CheckoutResult } from '../hooks/useCheckout'
 import { CartTable } from './CartTable'
+import { CheckoutModal } from './CheckoutModal'
 import { PriceCheckModal } from './PriceCheckModal'
 import { ProductSearch } from './ProductSearch'
 import { RecentSales } from './RecentSales'
 import { SaleActions } from './SaleActions'
 import { SaleSummary } from './SaleSummary'
+import { focusSearchInput } from '../lib/searchFocus'
 import './SalesPanel.css'
 
+type PanelModal = 'none' | 'priceCheck' | 'checkout'
+
+const TOAST_MS = 5000
+
 export function SalesPanel() {
-  const [priceCheckOpen, setPriceCheckOpen] = useState(false)
-  const openPriceCheck = useCallback(() => setPriceCheckOpen(true), [])
-  const closePriceCheck = useCallback(() => setPriceCheckOpen(false), [])
+  const [modal, setModal] = useState<PanelModal>('none')
+  const [toast, setToast] = useState('')
+  const hasItems = useCartStore((s) => s.items.length > 0)
+  const cashOpen = useCashStore((s) => s.state?.is_open ?? false)
+
+  const closeModal = useCallback(() => setModal('none'), [])
+  const openPriceCheck = useCallback(() => setModal('priceCheck'), [])
+  const openCheckout = useCallback(() => {
+    if (hasItems) setModal('checkout')
+  }, [hasItems])
+
+  const handleSaleDone = useCallback((result: CheckoutResult) => {
+    setModal('none')
+    setToast(`Venta registrada · Vuelto: ${formatMoney(result.change)}`)
+    focusSearchInput()
+  }, [])
 
   useEffect(() => {
+    if (!toast) return
+    const timer = window.setTimeout(() => setToast(''), TOAST_MS)
+    return () => window.clearTimeout(timer)
+  }, [toast])
+
+  useEffect(() => {
+    if (modal !== 'none' || !cashOpen) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'F10') return
-      // Evita que el navegador active su barra de menú.
-      e.preventDefault()
-      setPriceCheckOpen(true)
+      if (e.key === 'F10') {
+        // Evita que el navegador active su barra de menú.
+        e.preventDefault()
+        setModal('priceCheck')
+      } else if (e.key === 'F12' || e.key === 'F4') {
+        // Evita las herramientas de desarrollo (F12) y la barra de direcciones (F4).
+        e.preventDefault()
+        if (hasItems) setModal('checkout')
+      }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
+  }, [modal, cashOpen, hasItems])
 
   return (
     <div className="sales-panel">
@@ -38,9 +74,11 @@ export function SalesPanel() {
       </div>
       <aside className="sales-side">
         <SaleSummary />
-        <SaleActions onPriceCheck={openPriceCheck} />
+        {toast && <p className="msg msg-success sales-toast" role="status">{toast}</p>}
+        <SaleActions onPriceCheck={openPriceCheck} onCheckout={openCheckout} />
       </aside>
-      {priceCheckOpen && <PriceCheckModal onClose={closePriceCheck} />}
+      {modal === 'priceCheck' && <PriceCheckModal onClose={closeModal} />}
+      {modal === 'checkout' && <CheckoutModal onClose={closeModal} onSuccess={handleSaleDone} />}
     </div>
   )
 }

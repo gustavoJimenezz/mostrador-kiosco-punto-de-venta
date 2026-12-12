@@ -1,10 +1,11 @@
 /**
  * Header fijo: marca (nombre del comercio desde `VITE_COMPANY_NAME`), estado de caja, cajero, hora y fecha locales, y menú de configuración.
- * El estado de caja es un placeholder hasta integrar `GET /api/cash/state`.
+ * El estado de caja se lee del store del feature `cash`.
  */
 
 import { useEffect, useRef, useState } from 'react'
 import type { SessionUser } from '../../features/auth'
+import { useCashStore, type CashStateResponse } from '../../features/cash'
 import { useClock } from '../../shared/hooks/useClock'
 import { appConfig } from '../config'
 
@@ -16,8 +17,18 @@ interface AppHeaderProps {
 const timeFormat: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit' }
 const dateFormat: Intl.DateTimeFormatOptions = { day: '2-digit', month: '2-digit', year: 'numeric' }
 
+/** "Caja abierta · desde HH:MM", "Caja cerrada" o "Caja: —" mientras no se conoce el estado. */
+function cashLabel(cash: CashStateResponse | null): string {
+  if (!cash) return 'Caja: —'
+  if (!cash.is_open) return 'Caja cerrada'
+  // `opened_at` llega sin zona (hora local del servidor): se toma HH:MM del texto.
+  const time = cash.opened_at?.slice(11, 16)
+  return time ? `Caja abierta · desde ${time}` : 'Caja abierta'
+}
+
 export function AppHeader({ user, onLogout }: AppHeaderProps) {
   const now = useClock()
+  const cash = useCashStore((s) => s.state)
   const [menuOpen, setMenuOpen] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
 
@@ -44,7 +55,7 @@ export function AppHeader({ user, onLogout }: AppHeaderProps) {
           <span className="app-brand-tag">{appConfig.companyName}</span>
           <span className="app-brand-title">SISTEMA DE VENTAS</span>
         </div>
-        <span className="badge">Caja: —</span>
+        <span className="badge">{cashLabel(cash)}</span>
       </div>
 
       <div className="app-header-right">

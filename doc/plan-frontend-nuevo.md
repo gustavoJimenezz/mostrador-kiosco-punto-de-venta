@@ -45,11 +45,13 @@ Tomada de `frontend-backup/src/index.css`. Se define con variables CSS en `:root
   - Forma de píldora en los badges.
 - **Pantalla completa sin scroll global:** `100vh`. Cada panel tiene su propio scroll.
 - **Header fijo de 48 px, sin pestañas** (`src/app/layout/AppHeader.tsx`):
-  - A la izquierda, la marca `[<comercio>] SISTEMA DE VENTAS` (nombre configurable con `VITE_COMPANY_NAME`, por defecto `POS`) y el badge de estado de caja (`Caja: Abierta/Cerrada`).
+  - A la izquierda, la marca `[<comercio>] SISTEMA DE VENTAS` (nombre configurable con `VITE_COMPANY_NAME`, por defecto `POS`) y el badge de estado de caja (`Caja abierta · desde HH:MM` / `Caja cerrada`), leído de `GET /api/cash/state`.
   - A la derecha, badges con el cajero, la hora y la fecha locales, y un botón engranaje que abre el menú (Caja, Administración, Salir).
 - **Pantalla de venta (panel principal tras el login) en dos columnas** (`src/features/sales/`):
   - Izquierda (~70%): buscador/lector con desplegable de resultados, tabla del carrito con controles de cantidad y el historial de compras del día con acceso a "Ver historial completo (F8)".
   - Derecha (30%): resumen de compra (ítems, subtotal y **TOTAL A PAGAR en verde a 40 px**) y acciones `[F10] Consultar precio` (modal mediano con búsqueda en tiempo real y tabla de resultados; solo consulta) y `[F12] Cobrar`.
+- **Apertura de caja** (`src/features/cash/`): tras el login se consulta `GET /api/cash/state`. Si no hay caja abierta se muestra un modal obligatorio (no se cierra con Esc ni clic afuera) con el monto inicial, que llama a `POST /api/cash/open`. Mientras la caja está cerrada, los atajos del panel de venta no responden.
+- **Cobro (F12 / F4)** (`CheckoutModal`): muestra el total en verde, el medio de pago (cargado de `GET /api/payment-methods`, Efectivo por defecto; ↑/↓ cambia de medio) y, en efectivo, el **monto entregado precargado con el total** y el **vuelto** (entregado − total; si es menor, "Monto insuficiente" y no se puede confirmar). Enter confirma y Esc cancela sin tocar el carrito. Se envía un único pago por el total exacto: el vuelto no viaja al servidor. Si la venta sale bien, se vacía el carrito, el foco vuelve al buscador y se muestra un aviso con el vuelto. Un 409 (sin caja abierta) vuelve a mostrar la apertura de caja. Por ahora un solo medio de pago por venta; los pagos mixtos quedan pendientes.
 - **Administración:**
   - Sidebar de 200 px. El ítem activo lleva fondo índigo claro y borde izquierdo índigo.
   - Área de contenido con título y acciones arriba.
@@ -66,12 +68,12 @@ Tomada de `frontend-backup/src/index.css`. Se define con variables CSS en `:root
 | # | Sección | Atajo | Archivo en el backup | Cambios en el frontend nuevo |
 |---|---|---|---|---|
 | 1 | Login (usuario + PIN) | — | `pages/Login.tsx` | Igual |
-| 2 | Apertura de caja (modal) | — | `App.tsx` | Igual |
+| 2 | Apertura de caja (modal) ✅ | — | `App.tsx` | Modal obligatorio (`features/cash/`) |
 | 3 | Venta / POS: búsqueda, carrito, ventas del día, consultar precio (F10) | F1 | `pages/POS.tsx` | Variantes, cantidad decimal para venta por peso y vista según `business_mode` |
-| 4 | Cobro y vuelto (modal) | F4 / F12 | `components/ChangeDialog.tsx` | Medios de pago desde la API y pagos mixtos |
-| 5 | Movimientos de caja (ingresos y egresos) | — (F10 pasa a Consultar precio; atajo a definir) | `pages/CashView.tsx` | Igual |
+| 4 | Cobro y vuelto (modal) ✅ | F4 / F12 | `components/ChangeDialog.tsx` | Medios de pago desde la API (un medio por venta; pagos mixtos pendientes) |
+| 5 | Movimientos de caja (ingresos y egresos) | — (F10 pasa a Consultar precio; atajo a definir) | `pages/CashView.tsx` | Cada movimiento lleva tipo: ingreso, gasto, retiro o pago a proveedor (`movement_type`) |
 | 6 | Calendario de cajas (con notas) | — | `pages/CalendarView.tsx` | Totales por medio de pago |
-| 7 | Cierre de caja / arqueo | botón | `pages/CashCloseView.tsx` | Usa `expected_cash` y `cash_difference` del servidor |
+| 7 | Cierre de caja / arqueo | botón | `pages/CashCloseView.tsx` | Usa `expected_cash` y `cash_difference` del servidor; muestra ganancia bruta, gastos y ganancia neta |
 | 8 | PIN de admin para entrar al panel | — | `App.tsx` | Igual |
 | 9 | Admin › Inventario (productos y categorías) | F5 | `pages/admin/InventoryView.tsx` | Producto con variantes |
 | 10 | Admin › Historial de caja | — | `pages/admin/CashHistoryView.tsx` | Totales por medio de pago |
@@ -88,6 +90,7 @@ Tomada de `frontend-backup/src/index.css`. Se define con variables CSS en `:root
 | Admin › Configuración del negocio (`business_mode`) | `/api/settings` |
 | Admin › Stock bajo | `/api/products/low-stock` |
 | Admin › Movimientos de stock por variante | `/api/variants/{id}/stock-movements` |
+| Admin › Ganancia por día (rango de fechas, total del período) | `/api/reports/profit` |
 
 ## 5. Próximos pasos
 

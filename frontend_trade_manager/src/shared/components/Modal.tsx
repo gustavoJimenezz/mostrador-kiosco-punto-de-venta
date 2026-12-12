@@ -1,6 +1,7 @@
 /**
  * Modal base: overlay, título y cuerpo con scroll propio.
- * Esc o clic fuera del contenido cierran (`onClose`).
+ * Esc, clic fuera del contenido o la "×" cierran (`onClose`), salvo con `dismissible={false}`:
+ * en ese caso el modal solo se cierra desde su propio contenido (ej. apertura de caja obligatoria).
  */
 
 import { useEffect, useId, type ReactNode } from 'react'
@@ -10,27 +11,31 @@ export type ModalSize = 'sm' | 'md' | 'lg'
 
 interface ModalProps {
   title: string
-  onClose: () => void
+  onClose?: () => void
   size?: ModalSize
+  /** Si es `false`, Esc, el clic afuera y la "×" no cierran. Por defecto `true`. */
+  dismissible?: boolean
   children: ReactNode
 }
 
-export function Modal({ title, onClose, size = 'md', children }: ModalProps) {
+export function Modal({ title, onClose, size = 'md', dismissible = true, children }: ModalProps) {
   const titleId = useId()
+  const close = dismissible ? onClose : undefined
 
   useEffect(() => {
+    if (!close) return
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault()
-        onClose()
+        close()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [onClose])
+  }, [close])
 
   return (
-    <div className="modal-overlay" onMouseDown={onClose}>
+    <div className="modal-overlay" onMouseDown={close}>
       <div
         className={`modal modal-${size}`}
         role="dialog"
@@ -40,9 +45,11 @@ export function Modal({ title, onClose, size = 'md', children }: ModalProps) {
       >
         <header className="modal-header">
           <h2 id={titleId} className="modal-title">{title}</h2>
-          <button type="button" className="modal-close" aria-label="Cerrar" onClick={onClose}>
-            ×
-          </button>
+          {close && (
+            <button type="button" className="modal-close" aria-label="Cerrar" onClick={close}>
+              ×
+            </button>
+          )}
         </header>
         <div className="modal-body">{children}</div>
       </div>

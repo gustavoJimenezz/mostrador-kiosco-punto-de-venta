@@ -34,3 +34,27 @@ export interface CartItem {
   /** Cantidad con 3 decimales, ej. `"1.000"` o `"0.350"`. */
   quantity: string
 }
+
+/** Medio de pago configurable (`GET /api/payment-methods`). Solo `CASH` lleva vuelto. */
+export interface PaymentMethod {
+  id: number
+  /** Código estable, ej. `CASH`, `DEBIT`. */
+  code: string
+  name: string
+  is_active: boolean
+}
+
+/** Body de `POST /api/sales`. La suma de `payments[].amount` debe ser igual al total exacto. */
+export interface SaleCreateRequest {
+  items: { variant_id: number; quantity: string }[]
+  payments: { payment_method_id: number; amount: string }[]
+}
+
+/** Respuesta 201 de `POST /api/sales`. */
+export interface SaleCreatedResponse {
+  id: string
+  timestamp: string
+  total_amount: string
+  items: { variant_id: number; quantity: string; price_at_sale: string; subtotal: string }[]
+  payments: { payment_method_id: number; amount: string }[]
+}
